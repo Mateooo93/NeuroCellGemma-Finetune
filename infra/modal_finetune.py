@@ -1,0 +1,159 @@
+"""Run the fine-tune's data work and training on Modal.
+
+The point: downloads and training happen on Modal's network and GPUs, so
+nothing large has to cross a slow home connection.
+
+    modal run infra/modal_finetune.py::fetch --groups core,atlas
+    modal run infra/modal_finetune.py::extract
+    modal run infra/modal_finetune.py::du
+    modal run infra/modal_finetune.py::train --data /data --out /runs/lora-1
+
+Volumes (created on first use):
+* ``ncft-data``  mounted at ``/data``: raw downloads and processed examples.
+* ``ncft-runs``  mounted at ``/runs``: adapters, logs and checkpoints.
+* ``ncft-hf``    mounted at the Hugging Face cache: the base model, downloaded once.
+
+Nothing here trains a model by itself: ``train`` calls ``training/train_lora.py``
+in this repository, which is where the loss masking and LoRA setup live.
+"""
+
+from __future__ import annotations
+
+import runpy
+import sys
+from pathlib import Path
+
+import modal
+
+ROOT = Path(__file__).resolve().parents[1]
+
+MODEL_ID = "google/cellgemma-e4b"
+DATA_MOUNT = "/data"
+RUNS_MOUNT = "/runs"
+HF_MOUNT = "/root/.cache/huggingface"
+
+app = modal.App("neurocell-finetune")
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .uv_pip_install(
+        "torch",
+        "transformers",
+        "peft",
+        "datasets",
+        "accelerate",
+        "safetensors",
+        "huggingface_hub",
+        "scanpy",
+        "anndata",
+        "h5py",
+        "numpy",
+        "pandas",
+        "scipy",
+        "requests",
+    )
+    .env({"PYTHONPATH": "/src:/root/scripts"})
+    .add_local_dir(ROOT / "src", "/src")
+    .add_local_dir(ROOT / "scripts", "/root/scripts")
+    .add_local_dir(ROOT / "prep", "/root/prep")
+)
+
+data = modal.Volume.from_name("ncft-data", create_if_missing=True)
+runs = modal.Volume.from_name("ncft-runs", create_if_missing=True)
+hf_cache = modal.Volume.from_name("ncft-hf", create_if_missing=True)
+
+
+def run_script(name: str, arguments: list[str]) -> None:
+    """Run a script by bare name (in /root/scripts) or by absolute path."""
+    path = name if name.startswith("/") else f"/root/scripts/{name}"
+    sys.argv = [Path(path).name, *arguments]
+    runpy.run_path(path, run_name="__main__")
+
+
+@app.function(
+    image=image,
+    volumes={DATA_MOUNT: data},
+    timeout=60 * 60 * 6,
+    memory=8192,
+)
+def fetch(groups: str = "core,validation,atlas,recon,predictions", checksums: bool = True) -> None:
+    """Download the datasets into the data volume, resuming where possible."""
+    arguments = ["--dest", DATA_MOUNT, "--groups", groups]
+    if checksums:
+        arguments.append("--checksums")
+    run_script("fetch_data.py", arguments)
+    data.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 2, memory=8192)
+def extract(patterns: str = "GSE311173_RAW.tar,GSE319096_RAW.tar,GSE250378_RAW.tar") -> None:
+    """Unpack the archives inside the data volume, keeping the archives."""
+    import tarfile
+
+    target = Path(DATA_MOUNT)
+    archives = {
+        "GSE311173_RAW.tar": target / "GSE311173",
+        "GSE319096_RAW.tar": target / "atlas_reconstruction" / "extracted_GSE319096",
+        "GSE250378_RAW.tar": target / "atlas_reconstruction" / "extracted_GSE250378",
+    }
+    for name in patterns.split(","):
+        name = name.strip()
+        path = next(iter(target.rglob(name)), None) if name else None
+        if path is None:
+            print(f"missing archive: {name}")
+            continue
+        destination = archives.get(name, target / "extracted" / path.stem)
+        destination.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(path) as archive:
+            archive.extractall(destination, filter="data")
+        print(f"extracted {path} -> {destination}")
+    data.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 30, memory=4096)
+def du() -> None:
+    """Print the size of the main folders in the data volume."""
+    import os
+
+    for entry in sorted(os.scandir(DATA_MOUNT), key=lambda e: e.name):
+        if not entry.is_dir():
+            continue
+        total = sum(
+            os.path.getsize(os.path.join(root, file))
+            for root, _, files in os.walk(entry.path)
+            for file in files
+        )
+        print(f"{total / 1e9:8.2f} GB  {entry.name}")
+    data.commit()
+
+
+@app.function(
+    image=image,
+    gpu="L40S",
+    memory=65536,
+    timeout=60 * 60 * 12,
+    volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
+)
+def train(
+    examples: str = f"{DATA_MOUNT}/processed/examples.jsonl",
+    out: str = f"{RUNS_MOUNT}/lora-1",
+    epochs: float = 1.0,
+    learning_rate: float = 1e-4,
+    rank: int = 16,
+    resume: bool = True,
+) -> None:
+    """LoRA training. Requires ``training/train_lora.py`` in this repository."""
+    script = Path("/root/prep/training/train_lora.py")
+    if not script.exists():
+        raise SystemExit(
+            "training/train_lora.py is missing. Build the examples first and add the "
+            "training script; see AGENTS.md sections 6-7."
+        )
+    run_script(str(script), [
+        "--examples", examples,
+        "--out", out,
+        "--epochs", str(epochs),
+        "--learning-rate", str(learning_rate),
+        "--rank", str(rank),
+    ] + (["--resume"] if resume else []))
+    runs.commit()

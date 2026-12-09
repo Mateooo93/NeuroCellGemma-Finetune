@@ -180,6 +180,24 @@ URL pattern: `https://zenodo.org/api/records/20077911/files/Telen-NOCAP.h5ad/con
 
 These are **model predictions, not measured counts**. They must never be used as training targets (that would be distillation). Legitimate uses: cross-model agreement on the same knockdowns, and as the reference for which genes and perturbations the atlas covers.
 
+### 4.10 Download on Modal (recommended; no local download needed)
+
+All data can be downloaded, unpacked and used on Modal, so nothing large crosses a home connection. `scripts/fetch_data.py` is the single source of URLs, sizes and resume logic; the Modal app calls it.
+
+```bash
+modal run infra/modal_finetune.py::fetch            # everything (~27 GB)
+modal run infra/modal_finetune.py::fetch --groups core,atlas   # 14 GB
+modal run infra/modal_finetune.py::extract          # unpack the three tars inside the volume
+modal run infra/modal_finetune.py::du               # size per folder
+```
+
+- Data volume `ncft-data` at `/data`, run outputs `ncft-runs` at `/runs`, model cache `ncft-hf`.
+- Volumes persist between runs; re-running `fetch` skips complete files and resumes partial ones.
+- Volume storage is billed while it exists. Delete with `modal volume rm ncft-data` when finished.
+- `train` in the same app expects `/data/processed/examples.jsonl` and `prep/training/train_lora.py`; see section 7.
+
+The script below does the same thing outside Modal (VM or laptop).
+
 ### 4.10 Fetch script (run on the machine with fast Wi-Fi)
 
 ```bash
