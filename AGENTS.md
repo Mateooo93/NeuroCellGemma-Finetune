@@ -1,6 +1,6 @@
 # Agent instructions: fine-tuning CellGemma on brain cells
 
-Written 2026-12-06 for an agent working in this repository. Read it fully before changing anything. It records what the model expects, what data is on disk, what has already been measured, and the checks that must pass.
+Rewritten 2026-12-09. This is the single reference for this repository: what the model expects, every dataset with its URL and size, what has already been measured, the training recipe, the evaluation, and the checks. Read it fully before changing anything.
 
 ## 1. What this project is
 
@@ -8,7 +8,7 @@ Fine-tune `google/cellgemma-e4b` so it predicts, for human brain cells, which ge
 
 The parent project (`C:\Users\mateo\Projects\neuro-cellgemma`) holds the released-model pilot, the analysis code and the research notes. This repository holds only the fine-tune.
 
-**Do not** train on or tune against the datasets the base model was trained on: Tahoe-100M, SciPlex 3, EmeraldBay, LINCS L1000, Norman CRISPRa, Nadig/Replogle (HepG2, Jurkat, K562, RPE1), Virtual Cell Challenge H1, Parse PBMC, Dong PBMC, TISCH2.
+**Never train on or tune against the datasets the base model was trained on**: Tahoe-100M, SciPlex 3, EmeraldBay, LINCS L1000, Norman CRISPRa, Nadig/Replogle (HepG2, Jurkat, K562, RPE1), Virtual Cell Challenge H1, Parse PBMC, Dong PBMC, TISCH2.
 
 ## 2. The model's contract (non-negotiable)
 
@@ -63,47 +63,176 @@ uv venv --python 3.12
 uv pip install -e .. torch transformers peft datasets accelerate scanpy anndata h5py numpy pandas scipy
 ```
 
-`transformers` alone is enough to tokenise; `torch` is needed to load the model. In VS Code select `.venv\Scripts\python.exe`, otherwise the editor and the script disagree.
+`transformers` alone is enough to tokenise; `torch` is needed to load the model. In an editor, select `.venv\Scripts\python.exe`, otherwise the editor and the script disagree about which packages exist.
 
-## 4. Data on disk
+`R` is needed only for two reconstruction sources (GSE271853 and the Li 2023 Seurat objects). Without R, skip those.
 
-All under `data/raw/`. Never commit these.
+## 4. Data: every file, URL and size
 
-**GSE309354 — iPSC microglia with a genotype-by-interferon design (the first training set)**
-- 12 files, `GSM*_arc_filtered_feature_bc_matrix.h5`, about 3.4 GB.
-- Two genotypes (KO, WT) × two treatments (INF, UNT) × three replicates.
-- Pair **genotype-matched**: `WT_INF` vs `WT_UNT`, `KO_INF` vs `KO_UNT`. Never compare INF against a different genotype's control.
-- Files: `GSM9266091/93/95_KO_INF1-3`, `GSM9266097/99/6101_KO_UNT1-3`, `GSM9266103/05/07_WT_INF1-3`, `GSM9266109/11/13_WT_UNT1-3`.
+`data/raw/` is currently **empty on purpose** — the first download was moved to a machine with faster Wi-Fi. Everything below must be fetched there. `data/` is gitignored; never commit data.
 
-**GSE311173 — iPSC mixed glia plus microglia, 6 donors × 3 treatments**
-- 18 files, `GSM9320nnn_BQ00xx_{IFN,MG,TNF}_filtered_feature_bc_matrix.h5`, about 0.9 GB.
-- `MG` is the vehicle control. Pair each donor's IFN or TNF sample with that donor's MG sample.
-- Manifest: `data/raw/GSE311173/samples.tsv`.
+Folder layout (keep it exactly; the paths in this document depend on it):
 
-**GSE186301 — iPSC microglia, LPS + interferon-gamma**
-- `GSE186301_Counts_ProteinCodingGenes.txt.gz` (49 MB) and `GSE186301_Metadata.txt.gz` (1 MB).
-- Two time points, four replicates. Interferon only in combination with LPS.
+```
+data/raw/GSE309354/       12 gene matrices
+data/raw/GSE311173/       GSE311173_RAW.tar
+data/raw/GSE186301/       2 text files
+data/raw/GSE309355/       Rdata for validation
+data/raw/valproate/       organoid h5ad
+data/raw/atlas/           Velmeshev 2023 h5ad
+data/raw/atlas_reconstruction/   the chosen reconstruction tars
+data/raw/nocap_predictions/      Telen-NOCAP prediction h5ad
+data/meta/kg_sentences.json
+```
 
-**Valproate organoids** — `data/raw/valproate/GSE_organoids_VPA.h5ad` (612 MB), 26,499 cells, two iPSC lines.
+### 4.1 Interactome file (required for every knockdown prompt)
 
-**Velmeshev 2023 developing cortex** — `data/raw/atlas/velmeshev2023_developing_cortex.h5ad` (5.98 GB). Unperturbed. Use for continued pre-training only.
+```bash
+python - <<'PY'
+from huggingface_hub import hf_hub_download
+import shutil
+p = hf_hub_download("google/cellgemma-e4b", "kg_sentences.json")
+shutil.copy(p, "data/meta/kg_sentences.json")
+PY
+```
 
-**GSE309355 — primary cortical slices, interferon-gamma** — `data/raw/GSE309355/*.Rdata.gz` (2.2 GB). Validation only.
+30.8 MB, 19,881 genes. No token is needed; the repository is not gated.
 
-**Interactome file** — `data/meta/kg_sentences.json` (30.8 MB, 19,881 genes). Needed for every knockdown and cytokine prompt.
+### 4.2 GSE309354 — iPSC microglia, genotype × interferon (the core training set)
 
-**NOCAP brain-organoid atlas** — not downloaded; access requires a request (Zenodo 17104715). This is the primary brain perturbation set; the fine-tune is limited without it.
+Two genotypes (KO, WT) × two treatments (INF, UNT) × three replicates. **Pair genotype-matched**: `WT_INF` vs `WT_UNT`, `KO_INF` vs `KO_UNT`. Never compare treated against a control from another genotype.
+
+| File (under `data/raw/GSE309354/`) | URL |
+|---|---|
+| `GSM9266091_KO_INF1_arc_filtered_feature_bc_matrix.h5` | `https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM9266nnn/GSM9266091/suppl/GSM9266091_KO_INF1_arc_filtered_feature_bc_matrix.h5` |
+| `GSM9266093_KO_INF2_...h5` | same pattern, GSM9266093 |
+| `GSM9266095_KO_INF3_...h5` | GSM9266095 |
+| `GSM9266097_KO_UNT1_...h5` | GSM9266097 |
+| `GSM9266099_KO_UNT2_...h5` | GSM9266099 |
+| `GSM9266101_KO_UNT3_...h5` | GSM9266101 |
+| `GSM9266103_WT_INF1_...h5` | GSM9266103 |
+| `GSM9266105_WT_INF2_...h5` | GSM9266105 |
+| `GSM9266107_WT_INF3_...h5` | GSM9266107 |
+| `GSM9266109_WT_UNT1_...h5` | GSM9266109 |
+| `GSM9266111_WT_UNT2_...h5` | GSM9266111 |
+| `GSM9266113_WT_UNT3_...h5` | GSM9266113 |
+
+Total ~3.4 GB; individual files 143–314 MB. Raw counts inside the 10x h5.
+
+### 4.3 GSE311173 — iPSC mixed glia + microglia, six donors × three treatments
+
+Archive: `https://ftp.ncbi.nlm.nih.gov/geo/series/GSE311nnn/GSE311173/suppl/GSE311173_RAW.tar` → `data/raw/GSE311173/GSE311173_RAW.tar` (~0.9 GB).
+
+Inside: 18 filtered h5 files named `GSM9320nnn_BQ00xx_{IFN,MG,TNF}_filtered_feature_bc_matrix.h5`. **`MG` is the vehicle control**: pair each donor's IFN or TNF sample with that donor's MG sample. Donors: BQ0032, BQ0033, BQ0036, BQ0042, BQ0044, BQ0045.
+
+If the archive is not usable, the per-sample pattern is `https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM9320nnn/<GSM>/suppl/<GSM>_<DONOR>_<TREAT>_filtered_feature_bc_matrix.h5`.
+
+### 4.4 GSE186301 — iPSC microglia, LPS + interferon-gamma
+
+- `https://ftp.ncbi.nlm.nih.gov/geo/series/GSE186nnn/GSE186301/suppl/GSE186301_Counts_ProteinCodingGenes.txt.gz` (49 MB)
+- `https://ftp.ncbi.nlm.nih.gov/geo/series/GSE186nnn/GSE186301/suppl/GSE186301_Metadata.txt.gz` (1 MB)
+
+Two time points, four replicates. Interferon only in combination with LPS, so it cannot teach a pure interferon response.
+
+### 4.5 Validation sets (never training)
+
+- GSE309355 primary cortical slices, interferon-gamma: `https://ftp.ncbi.nlm.nih.gov/geo/series/GSE309nnn/GSE309355/suppl/GSE309355_HBS_donor1and2untifn_clustered_named.Rdata.gz` (~2.2 GB). Controlled access in the GEO record; counts in a Seurat object, so R needed.
+- Valproate organoids: `https://datasets.cellxgene.cziscience.com/3b8876a1-3652-47b4-833f-ac468b3e4770.h5ad` (612 MB, 26,499 cells, two iPSC lines).
+- CHD8 organoids: data in the Heliyon paper's supplements, not yet downloaded.
+
+### 4.6 Velmeshev 2023 developing cortex (continued pre-training only)
+
+`https://datasets.cellxgene.cziscience.com/44aa77ee-b420-4aaf-9d8c-4874b558faa7.h5ad` → `data/raw/atlas/velmeshev2023_developing_cortex.h5ad` (5.98 GB). 709,372 nuclei, 106 non-autistic donors, raw counts in `raw/X`, gene symbols in `var/feature_name`.
+
+Never use it as a perturbation set. Keep the pilot's input donors out of any training split: `4396`, `RL1612`, `RL2122`, `RL2128`, `RL2105`.
+
+### 4.7 NOCAP — the intended primary set, currently inaccessible
+
+- Zenodo record 17104715: public record, **restricted files, 2.41 TB**, CC-BY-4.0, owner `JoonAnLab`.
+- The access-request form fails (HTTP 500). No mirror exists (Hugging Face, DataCite, Wayback all checked).
+- Contacts, verified from the archived preprint page: Joon-Yong An `joonan30@korea.ac.kr` (Zenodo owner), Minji Jeon `mjjeon@korea.ac.kr`, Hee Jeong Yoo `hjyoo@snu.ac.kr`, lab `joonanlab@gmail.com`.
+- Ask for a Zenodo "Can view" grant or a secret link, scoped to the **telencephalic perturbed subset of the ExtendedAtlas** — never the whole 2.41 TB, which will not fit anywhere here.
+- Filenames the NOCAP code expects: `NOCAP_ExtendedAtlas_Final.h5ad`, `NOCAP_Telen_512k_normalized.h5ad`, `gene_annotation_table.tsv`. The Telen file is normalised, not raw counts.
+
+### 4.8 Reconstruction from public screens (fallback, partially prepared)
+
+`prep/atlas_reconstruction/manifest.csv` (14 sources) and `sources.md` hold the verified inventory. Nine sources are usable; five are blocked. Together they cover about **238 genetic perturbation arms** and 97 chemical conditions, but only **13 of the 33 panel genes**: ANK2, ASH1L, BAZ2B, CHD8, DNMT3A, FOXP1, FOXP2, ILF2, KDM5B, MBD5, MYT1L, POGZ, TBR1. Twenty remain uncovered, including SCN2A, MAP1A and SHANK3 in anything confirmed.
+
+Four sources were chosen for a first build, ~33 GB:
+
+| Source | Accession | Contents | URL |
+|---|---|---|---|
+| GSE319096 | GSE319096 | 23 NDD genes, 35,777 cells, 32 samples of 10x MTX | `https://ftp.ncbi.nlm.nih.gov/geo/series/GSE319nnn/GSE319096/suppl/GSE319096_RAW.tar` (5.2 GB) |
+| GSE250378 | GSE250378 | 87 high-confidence ASD genes by CRISPRi, 86,551 cells | `https://ftp.ncbi.nlm.nih.gov/geo/series/GSE250nnn/GSE250378/suppl/GSE250378_RAW.tar` (7.0 GB) |
+| GSE271853 | GSE271853 | 26 transcriptional regulators, 63,011 guide-assigned NPCs | `https://ftp.ncbi.nlm.nih.gov/geo/samples/` per sample; the archive is a Seurat RDS (~9.3 GB) and **needs R** |
+| Li 2023 CHOOSE | E-MTAB-13148 / E-MTAB-13140 | 35 ASD genes, 49,754 cells, Seurat objects | EBI BioStudies; the RDS (~11.3 GB) **needs R** |
+
+Blocked for the record: NOCAP (restricted), Meng 2023 (data on request), and three bulk-only sets (GSE298027 interferon organoids, GSE85417 CHD8 organoids, GSE328749 CRISPR-A organoids).
+
+A reconstruction is **not** NOCAP: different studies, different processing. The manuscript must say "reconstruction from public organoid screens", and comparisons with the published NOCAP model are valid only on shared perturbations.
+
+### 4.9 NOCAP prediction matrices (open; comparison only, never training)
+
+- Zenodo 20077911 (v2, open, CC-BY-4.0): 19 predicted `h5ad`, 1.40–1.79 GB each, including `Telen-NOCAP.h5ad`, `Pan-NOCAP.h5ad`, `Neuro-NOCAP.h5ad`, `BrainCell-NOCAP.h5ad`, plus baselines and comparison models.
+- Zenodo 17106100 (open): the v1 set of 10 predicted matrices.
+
+URL pattern: `https://zenodo.org/api/records/20077911/files/Telen-NOCAP.h5ad/content` (1.41 GB).
+
+These are **model predictions, not measured counts**. They must never be used as training targets (that would be distillation). Legitimate uses: cross-model agreement on the same knockdowns, and as the reference for which genes and perturbations the atlas covers.
+
+### 4.10 Fetch script (run on the machine with fast Wi-Fi)
+
+```bash
+set -euo pipefail
+cd cellgemma-finetune
+mkdir -p data/raw data/meta
+R=data/raw
+get() { curl -sL -C - --retry 5 --retry-delay 5 -o "$2" "$1"; printf '%-62s %8.0f MB\n' "$(basename "$2")" $(($(stat -c %s "$2")/1000000)); }
+
+python - <<'PY'
+from huggingface_hub import hf_hub_download
+import shutil
+shutil.copy(hf_hub_download("google/cellgemma-e4b", "kg_sentences.json"), "data/meta/kg_sentences.json")
+PY
+
+for pair in "9266091 GSM9266091_KO_INF1" "9266093 GSM9266093_KO_INF2" "9266095 GSM9266095_KO_INF3" \
+            "9266097 GSM9266097_KO_UNT1" "9266099 GSM9266099_KO_UNT2" "9266101 GSM9266101_KO_UNT3" \
+            "9266103 GSM9266103_WT_INF1" "9266105 GSM9266105_WT_INF2" "9266107 GSM9266107_WT_INF3" \
+            "9266109 GSM9266109_WT_UNT1" "9266111 GSM9266111_WT_UNT2" "9266113 GSM9266113_WT_UNT3"; do
+  set -- $pair; mkdir -p $R/GSE309354
+  get "https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM9266nnn/GSM$1/suppl/$2_arc_filtered_feature_bc_matrix.h5" "$R/GSE309354/$2_arc_filtered_feature_bc_matrix.h5"
+done
+
+mkdir -p $R/GSE311173 $R/GSE186301 $R/GSE309355 $R/valproate $R/atlas $R/atlas_reconstruction $R/nocap_predictions
+get "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE311nnn/GSE311173/suppl/GSE311173_RAW.tar" "$R/GSE311173/GSE311173_RAW.tar"
+get "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE186nnn/GSE186301/suppl/GSE186301_Counts_ProteinCodingGenes.txt.gz" "$R/GSE186301/GSE186301_Counts_ProteinCodingGenes.txt.gz"
+get "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE186nnn/GSE186301/suppl/GSE186301_Metadata.txt.gz" "$R/GSE186301/GSE186301_Metadata.txt.gz"
+get "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE309nnn/GSE309355/suppl/GSE309355_HBS_donor1and2untifn_clustered_named.Rdata.gz" "$R/GSE309355/GSE309355_HBS_donor1and2untifn_clustered_named.Rdata.gz"
+get "https://datasets.cellxgene.cziscience.com/3b8876a1-3652-47b4-833f-ac468b3e4770.h5ad" "$R/valproate/GSE_organoids_VPA.h5ad"
+get "https://datasets.cellxgene.cziscience.com/44aa77ee-b420-4aaf-9d8c-4874b558faa7.h5ad" "$R/atlas/velmeshev2023_developing_cortex.h5ad"
+get "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE319nnn/GSE319096/suppl/GSE319096_RAW.tar" "$R/atlas_reconstruction/GSE319096_RAW.tar"
+get "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE250nnn/GSE250378/suppl/GSE250378_RAW.tar" "$R/atlas_reconstruction/GSE250378_RAW.tar"
+get "https://zenodo.org/api/records/20077911/files/Telen-NOCAP.h5ad/content" "$R/nocap_predictions/Telen-NOCAP.h5ad"
+
+for f in $(find data/raw -type f -size +10M); do sha256sum "$f" >> data/raw/checksums.sha256; done
+du -sh data/raw
+```
+
+Expected sizes: GSE309354 3.4 GB total, GSE311173 ~0.9 GB, GSE186301 ~0.05 GB, GSE309355 ~2.2 GB, valproate 0.61 GB, atlas 6.0 GB, GSE319096 ~5.2 GB, GSE250378 ~7.0 GB, Telen-NOCAP 1.41 GB. A much smaller file means the download was cut; `-C -` resumes.
+
+Disk: 30 GB free for the core + validation + atlas; 45 GB with the two reconstruction tars; 60 GB if the RDS sources are added too.
 
 ## 5. Known results from the released model (the numbers to beat)
 
-Run 2026-12-06 on six pooled profiles (excitatory neurons, inhibitory neurons, microglia; two donors each). Full detail: `../docs/pilot-results.md` and `../results/tables/pilot/`.
+Run 2026-12-06 on six pooled profiles (excitatory neurons, inhibitory neurons, microglia; two donors each). Detail: `../docs/pilot-results.md`, tables in `../results/tables/pilot/`.
 
 - Repeats of one prompt agree 0.149 (global format) and 0.180 (unconditioned) in their top 500 genes.
-- Different perturbations agree 0.027 to 0.032. The model is perturbation-specific, about 5–6× better than chance.
+- Different perturbations agree 0.027 to 0.032. The model is perturbation-specific, about 5–6× chance.
 - Negative controls sit at 0.014 to 0.017.
 - Interferon-gamma on microglia gives textbook interferon genes in both formats (CXCL9, CXCL10, GBP1/4/5, IFITM1/3, STAT1, IDO1, TNFSF10, WARS1).
 - Metyrosine and methylphenidate are indistinguishable (0.187 overlap, equal to repeat noise).
 - CHD8 and SCN2A knockdowns are the weak point: overlap with each other and with the negative control is 0.037 to 0.043, near chance. **Improving knockdown predictions is the main reason for this fine-tune.**
+- Drug-by-gene reversal cannot be computed from three-seed output: drug and gene consensus lists share 0–1 genes even at the top 25.
 
 ## 6. How to build a training example
 
@@ -158,14 +287,16 @@ Stop at the first gate that fails and report it.
 ## 11. Guardrails
 
 - Never train on the test perturbations, the test donor, or the base model's training data.
-- Never commit `data/` or `runs/`; they are large.
+- Never use the NOCAP prediction matrices as training targets.
+- Never commit `data/` or `runs/`.
 - Never paste tokens, keys or passwords into code, filenames or commit messages.
-- Keep the parent package as the single source of truth for prompts and parsing. If something must change, change it there and update both projects.
-- If the training loss falls to near zero while held-out loss rises, stop: the model is memorising the prompts.
+- Keep the parent package as the single source of truth for prompts and parsing.
+- If training loss falls to near zero while held-out loss rises, stop: the model is memorising the prompts.
 
 ## 12. What is still missing
 
-- NOCAP access (request pending).
-- A human iPSC-neuron perturbation screen with matched controls (not yet identified).
-- The fine-tune itself: nothing has been trained yet.
+- NOCAP access (email plus Zenodo support ticket; see 4.7).
+- A usable human iPSC-neuron perturbation screen with matched controls (none confirmed).
+- The reconstruction build: the download was moved to another machine; `prep/atlas_reconstruction/build/` holds partial, untested code from an earlier attempt. Treat it as a sketch.
+- The fine-tune itself: nothing has been trained.
 - A brain-calibrated expression decoder: not needed for ranked-list analysis, needed if continuous expression is ever required.
