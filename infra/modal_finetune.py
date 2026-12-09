@@ -158,3 +158,28 @@ def train(
         "--rank", str(rank),
     ] + (["--resume"] if resume else []))
     runs.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 3, memory=16384)
+def build(
+    samples: str = "/root/prep/samples/GSE311173.csv",
+    root: str = f"{DATA_MOUNT}/GSE311173",
+    out: str = f"{DATA_MOUNT}/processed/examples_gse311173.jsonl",
+    top_genes: int = 500,
+    k: int = 20,
+    max_new_profiles: int = 4,
+) -> None:
+    """Build tokenised training examples from one dataset."""
+    run_script(
+        "/root/prep/build_examples.py",
+        [
+            "--samples", samples,
+            "--root", root,
+            "--kg", f"{DATA_MOUNT}/meta/kg_sentences.json",
+            "--out", out,
+            "--top-genes", str(top_genes),
+            "--k", str(k),
+            "--max-new-profiles", str(max_new_profiles),
+        ],
+    )
+    data.commit()

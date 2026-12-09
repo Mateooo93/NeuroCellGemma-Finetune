@@ -83,6 +83,25 @@ ITEMS: list[Item] = gse309354_files() + [
 ]
 
 
+def fetch_interactome(dest: str) -> bool:
+    """Download the gene-interactome file used by every knockdown and cytokine prompt."""
+    target = os.path.join(dest, "meta", "kg_sentences.json")
+    if os.path.exists(target) and os.path.getsize(target) > 20_000_000:
+        print(f"skip   meta/kg_sentences.json ({human(os.path.getsize(target))})")
+        return True
+    try:
+        from huggingface_hub import hf_hub_download
+        import shutil
+
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy(hf_hub_download("google/cellgemma-e4b", "kg_sentences.json"), target)
+    except Exception as error:  # network or disk
+        print(f"FAIL   meta/kg_sentences.json: {error}")
+        return False
+    print(f"ok     meta/kg_sentences.json ({human(os.path.getsize(target))})")
+    return True
+
+
 def human(n: int) -> str:
     return f"{n / GB:.2f} GB"
 
@@ -151,7 +170,11 @@ def main() -> None:
         for item in items:
             print(f"  {item.group:11s} {item.path:70s} {human(item.min_bytes)}")
         return
-    failures = [item.path for item in items if not download(item, args.dest)]
+    if not fetch_interactome(args.dest):
+        failures = ["meta/kg_sentences.json"]
+    else:
+        failures = []
+    failures += [item.path for item in items if not download(item, args.dest)]
     if args.checksums:
         checksums(args.dest)
     if failures:

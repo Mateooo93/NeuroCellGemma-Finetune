@@ -311,10 +311,59 @@ Stop at the first gate that fails and report it.
 - Keep the parent package as the single source of truth for prompts and parsing.
 - If training loss falls to near zero while held-out loss rises, stop: the model is memorising the prompts.
 
-## 12. What is still missing
+## 12. Rebuild the training data from scratch
 
+Order matters: download, unpack, build examples, validate.
+
+```bash
+# 1. download (resumable; writes data/meta/kg_sentences.json too)
+python scripts/fetch_data.py --dest data/raw --checksums
+
+# 2. unpack the archives that hold per-sample files
+tar -xf data/raw/GSE311173/GSE311173_RAW.tar -C data/raw/GSE311173/
+tar -xf data/raw/atlas_reconstruction/GSE319096_RAW.tar -C data/raw/atlas_reconstruction/extracted_GSE319096/
+tar -xf data/raw/atlas_reconstruction/GSE250378_RAW.tar -C data/raw/atlas_reconstruction/extracted_GSE250378/
+
+# 3. build examples for every dataset that has a sample sheet
+python prep/build_all.py --data data/raw
+
+# 4. read the report
+cat data/raw/processed/build_report.md
+```
+
+`build_all.py` imports the parent project's `neurocell` package. Either install it (`uv pip install -e ..`) or run with `PYTHONPATH=../src`. If `data/raw/meta/kg_sentences.json` is missing, re-run `fetch_data.py`; it is idempotent and adds only what is absent.
+
+The same steps on Modal (volumes already hold the downloads):
+
+```bash
+modal run infra/modal_finetune.py::fetch      # idempotent: skips complete files
+modal run infra/modal_finetune.py::extract
+modal run infra/modal_finetune.py::build      # calls prep/build_examples.py
+modal run infra/modal_finetune.py::du
+```
+
+### Sample sheets
+
+`prep/samples/<dataset>.csv`, columns `file, donor, treatment`. `treatment` is `MG` for the matched control and `IFN`/`TNF`/… for treated samples of the same donor. `prep/build_all.py` builds every sheet it finds and writes `data/raw/processed/build_report.md` with example counts, prompt lengths, target lengths and a check that labels are masked to the target.
+
+### What is automated, and what is not
+
+| Dataset | Status |
+|---|---|
+| GSE311173 (interferon, TNF, six donors) | **automated**: sheet exists, `build_all.py` produces examples |
+| GSE309354 (genotype × interferon) | **not automated**: the knocked-out gene is not documented in the files or the series record, so the perturbation text cannot be written. Do not guess it |
+| GSE186301 (LPS + interferon) | needs a sample sheet built from its metadata file; not written |
+| atlas_reconstruction tars (GSE319096, GSE250378) | need converters to the sample-sheet schema; not written |
+| NOCAP prediction matrices | comparison only; never examples |
+
+Validation criteria for any build: every record has `labels == -100` on the prompt and token ids on the target; median prompt length is between 1,500 and 3,500 tokens; no gene appears with both signs in one target; example count equals (number of treated profiles) per dataset.
+
+## 13. What is still missing
+
+- The fine-tune itself: nothing has been trained; `training/train_lora.py` does not exist yet.
+- A usable human iPSC-neuron perturbation screen with matched controls.
+- Converters for the reconstruction tars, and the GSE186301 sheet.
 - NOCAP access (email plus Zenodo support ticket; see 4.7).
-- A usable human iPSC-neuron perturbation screen with matched controls (none confirmed).
-- The reconstruction build: the download was moved to another machine; `prep/atlas_reconstruction/build/` holds partial, untested code from an earlier attempt. Treat it as a sketch.
-- The fine-tune itself: nothing has been trained.
-- A brain-calibrated expression decoder: not needed for ranked-list analysis, needed if continuous expression is ever required.
+- A brain-calibrated expression decoder: not needed for ranked-list analysis.
+
+Nothing is running on Modal between sessions. Volumes `ncft-data`, `ncft-runs` and `ncft-hf` persist and are billed while they exist; `modal volume rm ncft-data` deletes the data.
