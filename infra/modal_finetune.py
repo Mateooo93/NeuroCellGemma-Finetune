@@ -53,7 +53,8 @@ image = (
         "requests",
     )
     .env({"PYTHONPATH": "/src:/root/scripts"})
-    .add_local_dir(ROOT / "src", "/src")
+    # The parent project holds the neurocell package used by the prep scripts.
+    .add_local_dir(ROOT.parent / "src", "/src")
     .add_local_dir(ROOT / "scripts", "/root/scripts")
     .add_local_dir(ROOT / "prep", "/root/prep")
 )
