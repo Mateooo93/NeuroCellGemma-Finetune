@@ -4,7 +4,7 @@ Works the same on a laptop or inside a container, so `infra/modal_finetune.py`
 calls exactly this code. Files are written under ``--dest`` with resume, and a
 file only counts as complete when it is at least the expected size.
 
-    python scripts/fetch_data.py --dest data/raw --groups core,atlas
+    python scripts/fetch_data.py --dest data/raw --groups smoke
     python scripts/fetch_data.py --dest data/raw --dry-run
     python scripts/fetch_data.py --dest data/raw --checksums
 """
@@ -60,6 +60,9 @@ def gse309354_files() -> list[Item]:
 
 
 ITEMS: list[Item] = gse309354_files() + [
+    Item("core", "GSE292644/GSE292644_RAW.tar",
+         "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE292nnn/GSE292644/suppl/GSE292644_RAW.tar",
+         1_700_000_000),
     Item("core", "GSE311173/GSE311173_RAW.tar",
          "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE311nnn/GSE311173/suppl/GSE311173_RAW.tar", 400_000_000),
     Item("core", "GSE186301/GSE186301_Counts_ProteinCodingGenes.txt.gz",
@@ -158,12 +161,17 @@ def checksums(dest: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dest", default="data/raw")
-    parser.add_argument("--groups", default="core,validation,atlas,recon,predictions")
+    parser.add_argument("--groups", default="smoke")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--checksums", action="store_true")
     args = parser.parse_args()
     wanted = {group.strip() for group in args.groups.split(",") if group.strip()}
-    items = [item for item in ITEMS if item.group in wanted]
+    filters = {"smoke": "GSE311173/", "asd": "atlas_reconstruction/GSE250378_",
+               "tier1": "GSE292644/", "scn2a": "GSE292644/"}
+    if wanted - set(filters) - {item.group for item in ITEMS}:
+        parser.error("Unknown download group")
+    items = [item for item in ITEMS if item.group in wanted or
+             any(item.path.startswith(filters[g]) for g in wanted & filters.keys())]
     total = sum(item.min_bytes for item in items)
     print(f"{len(items)} files, at least {human(total)}")
     if args.dry_run:

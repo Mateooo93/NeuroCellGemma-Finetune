@@ -98,9 +98,24 @@ PY
 
 30.8 MB, 19,881 genes. No token is needed; the repository is not gated.
 
-### 4.2 GSE309354 — iPSC microglia, genotype × interferon (the core training set)
+### 4.1b GSE292644 — SCN2A knockout in human forebrain organoids (NEW, added 2026-12-23)
 
-Two genotypes (KO, WT) × two treatments (INF, UNT) × three replicates. **Pair genotype-matched**: `WT_INF` vs `WT_UNT`, `KO_INF` vs `KO_UNT`. Never compare treated against a control from another genotype.
+**Blueprint gene SCN2A.** Isogenic SCN2A knockout (KO), heterozygous loss-of-function (G1744X), and matched controls (CTRL), 3 replicates each, in human forebrain organoids. Paper: "The sodium channel SCN2A regulates cortical excitatory and inhibitory neurogenesis" (bioRxiv 2025.01.28.635170).
+
+- Archive: `https://ftp.ncbi.nlm.nih.gov/geo/series/GSE292nnn/GSE292644/suppl/GSE292644_RAW.tar` → `data/raw/GSE292644/GSE292644_RAW.tar` (**1.7 GB**)
+- Inside: 10x MTX files (barcodes.tsv.gz, features.tsv.gz, matrix.mtx.gz) for 9 conditions:
+  - `GSM8862765_CTRL_{1,2,3}` — matched controls
+  - `GSM8862765_SCN2A_G1744X_{1,2,3}` — heterozygous LOF
+  - `GSM8862765_SCN2A_KO_{1,2,3}` — full knockout
+- Raw counts. No R needed. Smallest Tier 1 download.
+- Already added to `scripts/fetch_data.py` under group `core` and filter `tier1`/`scn2a`.
+- Pair: each KO or G1744X replicate against the matched CTRL replicates.
+
+### 4.2 GSE309354 — iPSC microglia, LRRK2 KO × interferon (KO gene identified 2026-12-23)
+
+**The knocked-out gene is LRRK2** (Leucine-rich repeat kinase 2, Parkinson's disease kinase). Confirmed from the GEO record title: "Inflammatory signaling differentially changes chromatin accessibility and gene expression of the PD-associated kinase LRRK2 between human and mice [multiome]". PubMed ID: 41851867. LRRK2 is **not** one of the 33 panel genes — use this dataset for the interferon arm (WT_INF vs WT_UNT) and as an additional genetic perturbation in microglia (LRRK2 KO vs WT).
+
+Two genotypes (KO, WT) × two treatments (INF, UNT) × three replicates. **Pair genotype-matched**: `WT_INF` vs `WT_UNT`, `KO_INF` vs `KO_UNT`. Never compare treated against a control from another genotype. This is a multiome dataset (GEX + ATAC); use the GEX-seq samples only.
 
 | File (under `data/raw/GSE309354/`) | URL |
 |---|---|
@@ -350,8 +365,9 @@ modal run infra/modal_finetune.py::du
 
 | Dataset | Status |
 |---|---|
+| GSE292644 (SCN2A KO organoids) | **not automated**: needs a sample sheet (CTRL / G1744X / KO × 3 reps); raw 10x MTX, straightforward converter |
 | GSE311173 (interferon, TNF, six donors) | **automated**: sheet exists, `build_all.py` produces examples |
-| GSE309354 (genotype × interferon) | **not automated**: the knocked-out gene is not documented in the files or the series record, so the perturbation text cannot be written. Do not guess it |
+| GSE309354 (LRRK2 KO × interferon) | **unblocked 2026-12-23**: KO gene is LRRK2 (confirmed from GEO). Needs a sample sheet; use GEX-seq samples only (multiome). LRRK2 is not a panel gene — use for IFN arm + microglia genetic perturbation diversity |
 | GSE186301 (LPS + interferon) | needs a sample sheet built from its metadata file; not written |
 | atlas_reconstruction tars (GSE319096, GSE250378) | need converters to the sample-sheet schema; not written |
 | NOCAP prediction matrices | comparison only; never examples |
