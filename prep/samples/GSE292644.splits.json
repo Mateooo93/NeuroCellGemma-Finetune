@@ -1,0 +1,7 @@
+{
+  "held_donors": [],
+  "held_treatments": ["G1744X"],
+  "purpose": "SCN2A knockout in forebrain organoids. Single isogenic line, so split by perturbation strength: train on full KO vs CTRL, hold out heterozygous G1744X vs CTRL as unseen perturbation. Tests generalization from complete to partial loss of function.",
+  "perturbation_gene": "SCN2A",
+  "control_treatment": "CTRL"
+}
