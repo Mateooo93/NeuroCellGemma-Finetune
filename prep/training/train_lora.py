@@ -27,8 +27,20 @@ def validate_record(r):
 
 
 def partitions(rows):
-    """Group examples by split and validate no leakage."""
-    groups = {s: [] for s in ("train", "donor", "perturbation", "both")}
+    """Group examples by split and validate no leakage.
+
+    Split semantics:
+    - train: seen donor + seen perturbation (identical prompt)
+    - donor: held-out donor + seen perturbation
+    - perturbation: seen donor + held-out perturbation (different prompt)
+    - both: held-out donor + held-out perturbation
+    - dose_transfer: same perturbation text, different dose/strength target
+      (e.g. SCN2A KO train vs SCN2A G1744X eval). NOT generalization to
+      unseen perturbations — measures dose-response transfer only.
+    - replicate: held-out replicate of same donor+cell_type (not donor transfer)
+    """
+    VALID_SPLITS = ("train", "donor", "perturbation", "both", "dose_transfer", "replicate")
+    groups = {s: [] for s in VALID_SPLITS}
     for r in rows:
         validate_record(r)
         split = r.get("split", "train")
@@ -39,22 +51,31 @@ def partitions(rows):
     if not groups["train"]:
         raise ValueError("No training examples")
 
-    # Critical safety: no (perturbation, treatment) pair leakage between train and held-out.
-    # Same gene at different strengths (e.g. KO vs het LOF) is allowed — that tests
-    # generalization from complete to partial loss of function.
-    train_pairs = {(r["perturbation"], r.get("treatment", "")) for r in groups["train"]}
+    # STRICT perturbation-level leakage: no perturbation string may appear in
+    # both train and perturbation/both splits. The prompt text is derived from
+    # the perturbation name, so same perturbation = same prompt = leakage.
+    train_perts = {r["perturbation"] for r in groups["train"]}
     train_donors = {r["donor"] for r in groups["train"]}
-    for split_name in ("donor", "perturbation", "both"):
+
+    for split_name in ("perturbation", "both"):
         for r in groups[split_name]:
-            pair = (r["perturbation"], r.get("treatment", ""))
-            if pair in train_pairs and split_name in ("perturbation", "both"):
+            if r["perturbation"] in train_perts:
                 raise ValueError(
-                    f"Perturbation leakage: {pair} in both train and {split_name}"
+                    f"Perturbation leakage: '{r['perturbation']}' in both train and {split_name}. "
+                    f"Same perturbation produces identical prompt text."
                 )
-            if r["donor"] in train_donors and split_name in ("donor", "both"):
+
+    for split_name in ("donor", "both"):
+        for r in groups[split_name]:
+            if r["donor"] in train_donors:
                 raise ValueError(
                     f"Donor leakage: '{r['donor']}' in both train and {split_name}"
                 )
+
+    # dose_transfer and replicate are informational splits — they share
+    # perturbations/donors with train by design. No leakage check needed,
+    # but they must NEVER be reported as unseen-perturbation or unseen-donor
+    # generalization.
     return groups
 
 
@@ -151,7 +172,7 @@ def run(args, model=None):
         return [{k: r[k] for k in ("input_ids", "labels")} for r in data]
 
     eval_dict = {}
-    for s in ("donor", "perturbation", "both"):
+    for s in ("donor", "perturbation", "both", "dose_transfer", "replicate"):
         if groups[s]:
             eval_dict[s] = tensors(groups[s])
 

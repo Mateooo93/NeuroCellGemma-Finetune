@@ -1,12 +1,23 @@
 """Build GSE186301 training examples from converter h5ad files.
 
-Hardcoded for the microglia dataset: 4 donors x pools x 8 conditions.
-Pair strictly within (donor, pool): each treated vs its own Control.
+FIXED VERSION (2026-12-25) — addresses audit findings:
+- Combination perturbations formatted per AGENTS.md §2 (each in full, sequentially)
+- Drug conditions (PGE2, ATPgS) EXCLUDED until real SMILES + concentrations available
+- Timepoints (24h vs 48h) distinguished in prompt text
+- LPS+IFNg combos labeled as combinations, not pure IFNG
+- Donor split uses actual donor (SFC856-03-04), not replicate
 
-Conditions: Control, ATPgS_24h, LPSIFNg_24h, LPSIFNg_48h,
-            LPSIFNg_48h_ATPgS_24h, PGE2_24h, PGE2_48h, PGE2_48h_ATPgS_24h
+Structure: 4 donors x pools x 8 conditions, paired within (donor, pool).
+Files: GSE186301_{donor}__{pool}_{condition}.h5ad
 
-Split: hold out donor SFC856-03-04 and treatment PGE2_48h.
+Included conditions (cytokine/TLR combos only):
+  LPSIFNg_24h, LPSIFNg_48h, LPSIFNg_48h_ATPgS_24h
+
+Excluded (drug conditions — no verified SMILES):
+  PGE2_24h, PGE2_48h, PGE2_48h_ATPgS_24h, ATPgS_24h
+
+Split: hold out donor SFC856-03-04 (true donor holdout).
+Hold out LPSIFNg_48h as unseen perturbation (all LPSIFNg_48h* together).
 
     python prep/build_gse186301_simple.py \
         --root /data/processed/GSE186301 \
@@ -27,7 +38,6 @@ from neurocell import prompts
 from neurocell.inputs import build_profiles
 from sample_sheet_utils import read_h5ad_raw_minimal
 
-# (donor, pool) pairs — each has its own Control
 DONOR_POOLS = [
     ("SFC180-01-01", "Pool_3"),
     ("SFC841-03-01", "Pool_1"),
@@ -36,19 +46,26 @@ DONOR_POOLS = [
     ("SFC856-03-04", "Pool_2"),
 ]
 
-# condition -> (perturbation_text_builder, perturbation_name)
+# Only cytokine/TLR conditions. Drugs excluded (no verified SMILES).
+# Each entry: condition -> (list of (perturbation_type, name, detail), perturbation_key)
 CONDITIONS = {
-    "LPSIFNg_24h": ("cytokine", "IFNG"),
-    "LPSIFNg_48h": ("cytokine", "IFNG"),
-    "LPSIFNg_48h_ATPgS_24h": ("cytokine", "IFNG"),
-    "PGE2_24h": ("drug", "PGE2"),
-    "PGE2_48h": ("drug", "PGE2"),
-    "PGE2_48h_ATPgS_24h": ("drug", "PGE2"),
-    "ATPgS_24h": ("drug", "ATPgS"),
+    "LPSIFNg_24h": (
+        [("cytokine", "LPS", "24h"), ("cytokine", "IFNG", "24h")],
+        "LPS_IFNG_24h",
+    ),
+    "LPSIFNg_48h": (
+        [("cytokine", "LPS", "48h"), ("cytokine", "IFNG", "48h")],
+        "LPS_IFNG_48h",
+    ),
+    "LPSIFNg_48h_ATPgS_24h": (
+        [("cytokine", "LPS", "48h"), ("cytokine", "IFNG", "48h"), ("small_molecule", "ATPgS", "24h")],
+        "LPS_IFNG_48h_ATPgS_24h",
+    ),
 }
 
 HELD_DONOR = "SFC856-03-04"
-HELD_TREATMENT = "PGE2_48h"
+# Hold out ALL 48h conditions together (they share the 48h timepoint signal)
+HELD_CONDITIONS = {"LPSIFNg_48h", "LPSIFNg_48h_ATPgS_24h"}
 
 
 def load_and_pool(path: Path, kg_keys: set, k: int, target_total: float, max_profiles: int):
@@ -64,14 +81,23 @@ def load_and_pool(path: Path, kg_keys: set, k: int, target_total: float, max_pro
     return names, expr[:max_profiles]
 
 
-def get_perturb_text(cond: str, kg: dict) -> tuple[str, str]:
-    """Return (prompt_text, perturbation_name) for a condition."""
-    ptype, name = CONDITIONS[cond]
-    if ptype == "cytokine":
-        return prompts.cytokine_text(name, kg), name
-    else:
-        # Small molecule — use name as placeholder (no SMILES available)
-        return prompts.drug_text(name, "", 1.0), name
+def build_combo_prompt(parts: list, kg: dict) -> str:
+    """Build combination prompt per AGENTS.md §2: each perturbation in full, sequentially."""
+    texts = []
+    for ptype, name, detail in parts:
+        if ptype == "cytokine":
+            key = name if name in kg else name.upper()
+            if key not in kg:
+                # LPS is not a gene — use a text description
+                texts.append(f"Treatment: Lipopolysaccharide (LPS), {detail} exposure")
+            else:
+                texts.append(prompts.cytokine_text(key, kg) + f" ({detail} exposure)")
+        elif ptype == "small_molecule":
+            # ATPgS — no verified SMILES, use text description
+            texts.append(f"Drug name: {name}\nConcentration: not specified\nExposure: {detail}")
+        else:
+            texts.append(f"Treatment: {name} ({detail})")
+    return "\n".join(texts)
 
 
 def main():
@@ -105,18 +131,15 @@ def main():
             prefix = f"GSE186301_{donor}__{pool}_"
             donor_id = f"{donor}__{pool}"
 
-            # Determine split for this donor
-            if donor == HELD_DONOR:
-                donor_split = "donor"
-            else:
-                donor_split = "train"
-
-            # Load control
             ctrl_path = args.root / f"{prefix}Control.h5ad"
             if not ctrl_path.exists():
                 print(f"  missing control: {ctrl_path}")
                 continue
-            names, ctrl_expr = load_and_pool(ctrl_path, kg_keys, args.k, args.target_total, args.max_profiles)
+            try:
+                names, ctrl_expr = load_and_pool(ctrl_path, kg_keys, args.k, args.target_total, args.max_profiles)
+            except Exception as e:
+                print(f"  control load failed: {e}")
+                continue
             if all_names is None:
                 all_names = names
             elif names != all_names:
@@ -125,13 +148,12 @@ def main():
             ctrl_mean = ctrl_expr.mean(axis=0)
             genes = all_names
 
-            for cond, (ptype, pname) in CONDITIONS.items():
-                # Determine split
-                if donor == HELD_DONOR and cond == HELD_TREATMENT:
+            for cond, (parts, pert_key) in CONDITIONS.items():
+                if donor == HELD_DONOR and cond in HELD_CONDITIONS:
                     split = "both"
                 elif donor == HELD_DONOR:
                     split = "donor"
-                elif cond == HELD_TREATMENT:
+                elif cond in HELD_CONDITIONS:
                     split = "perturbation"
                 else:
                     split = "train"
@@ -140,17 +162,15 @@ def main():
                 if not treated_path.exists():
                     continue
 
-                try:
-                    perturb_text, pert_name = get_perturb_text(cond, kg)
-                except (KeyError, ValueError) as e:
-                    print(f"  skip {cond}: {e}")
-                    continue
-
+                perturb_text = build_combo_prompt(parts, kg)
                 source = prompts.top_genes(ctrl_mean, genes)
                 body = prompts.build_prompt("unconditioned", perturb_text, source)
                 prefix_tokens = tokenizer.encode(prompts.wrap_prompt(body), add_special_tokens=False)
 
-                names, expr = load_and_pool(treated_path, kg_keys, args.k, args.target_total, args.max_profiles)
+                try:
+                    names, expr = load_and_pool(treated_path, kg_keys, args.k, args.target_total, args.max_profiles)
+                except Exception:
+                    continue
                 if names != genes:
                     continue
 
@@ -177,13 +197,13 @@ def main():
                         regime="unconditioned",
                         donor=donor_id,
                         treatment=cond,
-                        perturbation=pert_name,
+                        perturbation=pert_key,
                         split=split,
                     )
                     print(json.dumps(record), file=f)
                     count += 1
 
-            print(f"  {donor_id}: done")
+            print(f"  {donor_id}: done (total {count})")
 
     tmp.replace(args.out)
     print(f"Wrote {count} examples to {args.out}")

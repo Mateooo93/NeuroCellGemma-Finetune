@@ -28,6 +28,8 @@ from neurocell.inputs import build_profiles
 from sample_sheet_utils import read_h5ad_raw_minimal
 
 HELD_GENES = {"ARID1B", "ASXL3", "CHD2", "CREBBP", "KDM6B", "MED13L"}  # ~20%
+# MG31 is a REPLICATE of cell line 3182 (same as MG28-30), not a different donor.
+# Split name is "replicate", not "donor" — this tests replicate transfer only.
 HELD_CONTEXT = "MG31_iGLUTs_D21"
 
 
@@ -136,7 +138,7 @@ def main():
                 elif gene in HELD_GENES:
                     split = "perturbation"
                 elif context == HELD_CONTEXT:
-                    split = "donor"
+                    split = "replicate"  # same cell line, different replicate — NOT donor transfer
                 else:
                     split = "train"
 

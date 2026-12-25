@@ -97,7 +97,7 @@ def main():
     count = 0
 
     with tmp.open("w") as f:
-        for prefix_name, split in [(KO_PREFIX, "train"), (HET_PREFIX, "perturbation")]:
+        for prefix_name, split in [(KO_PREFIX, "train"), (HET_PREFIX, "dose_transfer")]:
             print(f"Processing {prefix_name} ({split})...")
             for rep in REPS:
                 path = args.root / f"{prefix_name}{rep}.h5ad"

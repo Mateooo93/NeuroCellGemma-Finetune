@@ -35,7 +35,7 @@ HELD_GENES = {
     "SYNGAP1", "TCF4", "WAC",  # 17 genes (~20%)
 }
 
-# Hold out this (day, lib) as unseen context
+# Hold out this (day, lib) as unseen REPLICATE (same cell line AICS-0090, not donor transfer)
 HELD_CONTEXT = ("D4", "Lib3")
 
 
@@ -153,7 +153,7 @@ def main():
                     elif gene in HELD_GENES:
                         split = "perturbation"
                     elif context == HELD_CONTEXT:
-                        split = "donor"
+                        split = "replicate"  # same cell line, different replicate — NOT donor transfer
                     else:
                         split = "train"
 
