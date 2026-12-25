@@ -1,6 +1,6 @@
 # Agent instructions: fine-tuning CellGemma on brain cells
 
-Rewritten 2026-12-09. This is the single reference for this repository: what the model expects, every dataset with its URL and size, what has already been measured, the training recipe, the evaluation, and the checks. Read it fully before changing anything.
+Rewritten 2026-12-09. Updated 2026-12-24 with super-agent breakthrough: panel coverage 14/33 → 29/33, new IGVF dataset (1,408 ASD genes), 5 converter scripts delivered, 2 critical bugs fixed in parent `neurocell/inputs.py`. Full report: `../docs/super-agent-report-2026-12-24.md`. This is the single reference for this repository: what the model expects, every dataset with its URL and size, what has already been measured, the training recipe, the evaluation, and the checks. Read it fully before changing anything.
 
 ## 1. What this project is
 
