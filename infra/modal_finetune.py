@@ -58,6 +58,7 @@ image = (
     .add_local_dir(ROOT.parent / "src", "/src")
     .add_local_dir(ROOT / "scripts", "/root/scripts")
     .add_local_dir(ROOT / "prep", "/root/prep")
+    .add_local_dir(ROOT.parent / "config", "/root/config")
 )
 
 data = modal.Volume.from_name("ncft-data", create_if_missing=True)
@@ -268,4 +269,40 @@ def build_gse319096() -> None:
         "--kg", f"{DATA_MOUNT}/meta/kg_sentences.json",
         "--out", f"{DATA_MOUNT}/processed/examples_gse319096.jsonl",
     ])
+    data.commit()
+
+
+@app.function(
+    image=image,
+    gpu="L40S",
+    memory=65536,
+    timeout=60 * 60 * 4,
+    volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
+)
+def evaluate(
+    adapter_path: str = f"{RUNS_MOUNT}/combined_v3_final/adapter",
+    atlas_path: str = f"{DATA_MOUNT}/atlas/velmeshev2023_developing_cortex.h5ad",
+    kg_path: str = f"{DATA_MOUNT}/meta/kg_sentences.json",
+    perturbations_path: str = "/root/config/pilot_perturbations.csv",
+    profiles_dir: str = f"{DATA_MOUNT}/pilot_profiles",
+    output_path: str = f"{RUNS_MOUNT}/eval_comparison.json",
+    skip_profile_build: bool = False,
+) -> None:
+    """Evaluate fine-tuned vs released model on pilot brain cell profiles.
+
+    Builds 6 pilot profiles from the Velmeshev atlas, runs both models in the
+    unconditioned regime, and computes comparison metrics.
+    """
+    args = [
+        "--atlas", atlas_path,
+        "--kg", kg_path,
+        "--perturbations", perturbations_path,
+        "--profiles-dir", profiles_dir,
+        "--adapter-path", adapter_path,
+        "--output", output_path,
+    ]
+    if skip_profile_build:
+        args.append("--skip-profile-build")
+    run_script("/root/prep/evaluate_pilot.py", args)
+    runs.commit()
     data.commit()
