@@ -247,6 +247,20 @@ def build_gse186301() -> None:
 
 
 @app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 4, memory=32768)
+def build_gse250378(max_genes: int = 0) -> None:
+    """Build GSE250378 examples. max_genes=0 means all genes."""
+    args = [
+        "--root", f"{DATA_MOUNT}/processed/GSE250378",
+        "--kg", f"{DATA_MOUNT}/meta/kg_sentences.json",
+        "--out", f"{DATA_MOUNT}/processed/examples_gse250378.jsonl",
+    ]
+    if max_genes > 0:
+        args.extend(["--max-genes", str(max_genes)])
+    run_script("/root/prep/build_gse250378_simple.py", args)
+    data.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 4, memory=32768)
 def build_general(dataset: str = "GSE292644") -> None:
     """Build training examples from converter-produced h5ad files.
 
