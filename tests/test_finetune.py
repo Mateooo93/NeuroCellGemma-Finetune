@@ -90,7 +90,8 @@ def test_tiny_lora(tmp_path):
     file = tmp_path / "test.jsonl"
     file.write_text("\n".join(map(json.dumps, rows)))
     args = Namespace(examples=file, rank=2, learning_rate=.001, epochs=1,
-                     out=tmp_path / "run", resume=False)
+                     out=tmp_path / "run", resume=False,
+                     balance=False, gradient_accumulation=1)
     result = run(args, model)
     assert result.global_step == 1 and np.isfinite(result.training_loss)
     assert (args.out / "adapter/adapter_model.safetensors").exists()
