@@ -41,14 +41,24 @@ HELD_CONTEXT = ("D4", "Lib3")
 
 def list_genes(root: Path) -> list[str]:
     """List all gene names from the files in root."""
+    import os
     genes = set()
-    for f in root.glob("GSE250378_*_*.h5ad"):
-        name = f.stem  # GSE250378_D0_Lib1_ADNP
+    try:
+        files = os.listdir(root)
+    except Exception as e:
+        print(f"  listdir failed: {e}")
+        return []
+    print(f"  listdir found {len(files)} entries")
+    for fname in files:
+        if not fname.endswith(".h5ad"):
+            continue
+        name = fname[:-5]  # strip .h5ad
         parts = name.split("_")
         if len(parts) >= 4:
             gene = parts[-1]
             if gene != "NTC":
                 genes.add(gene)
+    print(f"  parsed {len(genes)} unique genes")
     return sorted(genes)
 
 
@@ -85,6 +95,9 @@ def main():
     # Filter to genes in kg_sentences
     valid_genes = [g for g in all_genes if g in kg or g.upper() in kg]
     print(f"Found {len(all_genes)} genes, {len(valid_genes)} in kg_sentences")
+    if len(valid_genes) == 0 and len(all_genes) > 0:
+        print(f"  Sample genes: {all_genes[:10]}")
+        print(f"  Sample kg keys: {list(kg.keys())[:10]}")
 
     if args.max_genes > 0:
         valid_genes = valid_genes[:args.max_genes]
