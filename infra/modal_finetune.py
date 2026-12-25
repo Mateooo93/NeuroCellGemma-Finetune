@@ -68,6 +68,10 @@ hf_cache = modal.Volume.from_name("ncft-hf", create_if_missing=True)
 def run_script(name: str, arguments: list[str]) -> None:
     """Run a script by bare name (in /root/scripts) or by absolute path."""
     path = name if name.startswith("/") else f"/root/scripts/{name}"
+    # Add the script's directory to sys.path so sibling imports work
+    script_dir = str(Path(path).parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
     sys.argv = [Path(path).name, *arguments]
     runpy.run_path(path, run_name="__main__")
 
