@@ -136,8 +136,8 @@ def du() -> None:
 
 @app.function(
     image=image,
-    gpu="L4",
-    memory=24576,
+    gpu="L40S",
+    memory=65536,
     timeout=60 * 60 * 4,
     volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
 )
