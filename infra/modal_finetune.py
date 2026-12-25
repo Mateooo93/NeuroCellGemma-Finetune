@@ -222,3 +222,38 @@ def build(
         ],
     )
     data.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 4, memory=32768)
+def build_general(dataset: str = "GSE292644") -> None:
+    """Build training examples from converter-produced h5ad files.
+
+    Available: GSE292644, GSE186301, GSE250378, GSE319096
+    """
+    root_map = {
+        "GSE292644": f"{DATA_MOUNT}/processed/GSE292644",
+        "GSE186301": f"{DATA_MOUNT}/processed/GSE186301",
+        "GSE250378": f"{DATA_MOUNT}/processed/GSE250378",
+        "GSE319096": f"{DATA_MOUNT}/processed/GSE319096",
+    }
+    split_map = {
+        "GSE292644": "/root/prep/samples/GSE292644.splits.json",
+    }
+    if dataset not in root_map:
+        raise SystemExit(f"Unknown dataset: {dataset}. Choose from {list(root_map)}")
+    
+    args = [
+        "--samples", f"/root/prep/samples/{dataset}.csv",
+        "--root", root_map[dataset],
+        "--kg", f"{DATA_MOUNT}/meta/kg_sentences.json",
+        "--out", f"{DATA_MOUNT}/processed/examples_{dataset.lower()}.jsonl",
+        "--top-genes", "500",
+        "--k", "20",
+        "--max-profiles", "4",
+        "--target-total", "10000",
+    ]
+    if dataset in split_map:
+        args.extend(["--split-file", split_map[dataset]])
+    
+    run_script("/root/prep/build_examples_general.py", args)
+    data.commit()
