@@ -1,17 +1,9 @@
 """Evaluate fine-tuned vs released CellGemma on pilot brain cell profiles.
 
-Builds the 6 pilot profiles from the Velmeshev 2023 atlas, runs both models
-(released base + fine-tuned LoRA adapter) on the same profiles/perturbations/
-seeds in the unconditioned regime, and computes comparison metrics.
-
-Pilot profiles (from pilot_generations.csv):
-  excitatory_neuron: donors 4396, RL1612
-  inhibitory_neuron: donors 4396, RL2122
-  microglia: donors RL2105, RL2128
-
-Perturbations (from config/pilot_perturbations.csv):
-  kd_CHD8, kd_SCN2A, kd_MYC, cy_IFNG, dr_metyrosine, dr_methylphenidate,
-  dr_fluoxetine, dr_fluoxetine_scrambled, kd_silent
+Builds the 6 pilot profiles from the Velmeshev 2023 atlas using the same
+marker-gene classification as the original pilot (scripts/build_pilot_profiles.py),
+then runs both models (released base + fine-tuned LoRA adapter) on the same
+profiles/perturbations/seeds in the unconditioned regime.
 
 Usage on Modal:
     modal run infra/modal_finetune.py::evaluate --adapter-path /runs/combined_v3_final/adapter
@@ -24,106 +16,108 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-# Pilot profile definitions (cell_type, donor_id)
-PILOT_PROFILES = [
-    ("excitatory_neuron", "4396"),
-    ("excitatory_neuron", "RL1612"),
-    ("inhibitory_neuron", "4396"),
-    ("inhibitory_neuron", "RL2122"),
-    ("microglia", "RL2105"),
-    ("microglia", "RL2128"),
-]
+CELL_TYPES = ["excitatory_neuron", "inhibitory_neuron", "microglia"]
+EXCITATORY_MARKERS = ["SLC17A7", "SLC17A6", "TBR1", "SATB2", "NEUROD6"]
+INHIBITORY_MARKERS = ["GAD1", "GAD2", "SLC32A1", "DLX1", "DLX2", "DLX5"]
 
-# Map our cell type names to atlas cell type values
-CELLTYPE_MAP = {
-    "excitatory_neuron": ["Excitatory neuron", "excitatory_neuron", "ExN", "glutamatergic"],
-    "inhibitory_neuron": ["Inhibitory neuron", "inhibitory_neuron", "InN", "GABAergic", "interneuron"],
-    "microglia": ["Microglia", "microglia", "Microglial cell"],
-}
+
+def classify(atlas, gene_names: list[str], cell_type: pd.Series) -> np.ndarray:
+    """Classify cells into excitatory/inhibitory neurons and microglia by markers."""
+    index = {gene: i for i, gene in enumerate(gene_names)}
+    exc = [index[g] for g in EXCITATORY_MARKERS if g in index]
+    inh = [index[g] for g in INHIBITORY_MARKERS if g in index]
+    label = np.full(atlas.n_obs, "other", dtype=object)
+    neural = (cell_type == "neural cell").to_numpy()
+    has_exc = np.zeros(atlas.n_obs, dtype=bool)
+    has_inh = np.zeros(atlas.n_obs, dtype=bool)
+    layer = atlas.count_layer()
+    for start, stop, block in atlas.blocks(block_rows=50000, layer=layer):
+        rows = np.flatnonzero(neural[start:stop])
+        if len(rows):
+            values = block[rows][:, exc + inh].toarray()
+            has_exc[start + rows] = (values[:, : len(exc)] > 0).any(axis=1)
+            has_inh[start + rows] = (values[:, len(exc):] > 0).any(axis=1)
+    label[neural & has_exc & ~has_inh] = "excitatory_neuron"
+    label[neural & has_inh & ~has_exc] = "inhibitory_neuron"
+    label[(cell_type == "microglial cell").to_numpy()] = "microglia"
+    return label
 
 
 def build_pilot_profiles(atlas_path: Path, kg_path: Path, out_dir: Path,
-                          k: int = 20, target_total: float = 10000.0):
-    """Build the 6 pilot profiles from the Velmeshev atlas."""
+                          cells_per_donor: int = 100, donors: int = 2,
+                          profiles_per_type: int = 1, k: int = 20, seed: int = 0):
+    """Build pilot profiles using the same logic as scripts/build_pilot_profiles.py."""
     sys.path.insert(0, "/src")
+    from neurocell.cellxgene import Atlas
     from neurocell.inputs import build_profiles
-    import scanpy as sc
 
-    kg = json.loads(kg_path.read_text())
-    vocab = set(kg.keys())
+    with open(kg_path, encoding="utf-8") as handle:
+        vocabulary = set(json.load(handle))
 
-    print(f"Loading atlas: {atlas_path}")
-    adata = sc.read_h5ad(atlas_path)
-    print(f"Atlas: {adata.n_obs} cells x {adata.n_vars} genes")
-    print(f"obs columns: {list(adata.obs.columns)[:20]}")
+    atlas = Atlas(str(atlas_path))
+    layer = atlas.count_layer()
+    if not layer:
+        raise SystemExit("no whole-number counts in X or raw/X")
+    gene_names = atlas.gene_symbols()
+    print(f"atlas: {atlas.n_obs} nuclei, {len(gene_names)} genes, counts from {layer}")
 
-    # Auto-detect columns
-    obs_cols = list(adata.obs.columns)
-    celltype_col = None
-    donor_col = None
-    for col in obs_cols:
-        col_lower = col.lower()
-        if any(x in col_lower for x in ["cell_type", "celltype", "cluster", "annotation"]):
-            if celltype_col is None:
-                celltype_col = col
-        if any(x in col_lower for x in ["donor", "individual", "sample_id", "patient"]):
-            if donor_col is None:
-                donor_col = col
+    cell_type = atlas.obs("cell_type")
+    donor = atlas.obs("donor_id")
+    stage = atlas.obs("development_stage")
+    prenatal = stage.str.contains("post-fertilization").to_numpy()
+    label = classify(atlas, gene_names, cell_type)
+    for name in CELL_TYPES:
+        print(f"{name}: {int((label == name).sum())} nuclei")
 
-    print(f"Using celltype_col={celltype_col}, donor_col={donor_col}")
+    rng = np.random.default_rng(seed)
+    expressions, metas, genes_out = [], [], None
+    for name in CELL_TYPES:
+        idx = np.flatnonzero(label == name)
+        counts = pd.Series(donor[idx]).value_counts()
+        big_enough = [d for d in counts.index if counts[d] >= cells_per_donor]
+        after_birth = [d for d in big_enough if not prenatal[idx][donor[idx] == d].all()]
+        usable = (after_birth if len(after_birth) >= donors else big_enough)[:donors]
+        print(f"{name}: {len(big_enough)} donors with enough nuclei, {len(after_birth)} born already; using {usable}")
+        if not usable:
+            raise SystemExit(f"no donor has {cells_per_donor} nuclei of {name}")
+        for donor_id in usable:
+            rows = idx[donor[idx] == donor_id]
+            chosen = rng.choice(rows, size=cells_per_donor, replace=False)
+            genes, expression, meta = build_profiles(
+                atlas.rows(chosen, layer=layer),
+                gene_names,
+                np.array([name] * len(chosen)),
+                np.array([donor_id] * len(chosen)),
+                vocabulary,
+                cell_types=[name],
+                k=k,
+                seed=seed,
+                target_total=10000.0,
+            )
+            if genes_out is None:
+                genes_out = genes
+            elif genes != genes_out:
+                raise SystemExit("gene lists differ between cell types")
+            meta["profile_id"] = [f"{name}__{donor_id}__{i}" for i in range(len(meta))]
+            expressions.append(expression)
+            metas.append(meta)
 
-    if celltype_col is None or donor_col is None:
-        raise ValueError(f"Could not auto-detect columns. Available: {obs_cols}")
+    atlas.close()
 
-    # Show unique values to help debug
-    print(f"Unique cell types: {adata.obs[celltype_col].unique()[:20]}")
-    print(f"Unique donors (sample): {adata.obs[donor_col].unique()[:20]}")
-
-    # Build mask for pilot cells
-    ct_values = adata.obs[celltype_col].astype(str).values
-    dn_values = adata.obs[donor_col].astype(str).values
-
-    pilot_mask = np.zeros(adata.n_obs, dtype=bool)
-    mapped_ct = np.array(ct_values, dtype=object)
-
-    for our_name, donor_id in PILOT_PROFILES:
-        atlas_names = CELLTYPE_MAP.get(our_name, [our_name])
-        ct_match = np.isin(ct_values, atlas_names)
-        dn_match = dn_values == str(donor_id)
-        match = ct_match & dn_match
-        n = match.sum()
-        print(f"  {our_name}/{donor_id}: {n} cells (atlas names: {atlas_names})")
-        if n > 0:
-            pilot_mask |= match
-            mapped_ct[ct_match] = our_name
-
-    n_pilot = pilot_mask.sum()
-    print(f"Total pilot cells: {n_pilot}")
-    if n_pilot == 0:
-        raise ValueError("No pilot cells found. Check CELLTYPE_MAP and donor IDs.")
-
-    # Subset to pilot cells only
-    adata_pilot = adata[pilot_mask]
-    X = adata_pilot.X
-    if hasattr(X, "toarray"):
-        X = X.toarray()
-    genes = [str(g).upper() for g in adata_pilot.var_names]
-    ct_arr = mapped_ct[pilot_mask]
-    dn_arr = dn_values[pilot_mask]
-
-    # Build profiles
-    names, expr, meta = build_profiles(
-        X, genes, ct_arr, dn_arr, vocab,
-        k=k, target_total=target_total,
-    )
-
-    print(f"Built {expr.shape[0]} profiles x {expr.shape[1]} genes")
-    print(meta.to_string())
+    meta_all = pd.concat(metas).reset_index(drop=True)
+    expression_all = np.vstack(expressions)
+    keep: list[int] = []
+    for name in CELL_TYPES:
+        first_pools = meta_all[(meta_all.cell_type == name) & meta_all.profile_id.str.endswith("__0")]
+        keep += first_pools.index[:profiles_per_type].tolist()
+    meta_final = meta_all.loc[keep].reset_index(drop=True)
+    expression_final = expression_all[keep]
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    np.savez(out_dir / "profiles_expr.npz", genes=np.array(names), expression=expr)
-    meta.to_csv(out_dir / "profiles.csv", index=False)
-    print(f"Saved to {out_dir}")
+    np.savez(out_dir / "profiles_expr.npz", genes=np.array(genes_out), expression=expression_final)
+    meta_final.to_csv(out_dir / "profiles.csv", index=False)
+    print(f"\n{len(meta_final)} profiles written to {out_dir}")
+    print(meta_final.to_string(index=False))
     return out_dir
 
 
