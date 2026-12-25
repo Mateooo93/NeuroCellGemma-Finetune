@@ -178,10 +178,17 @@ def convert(dataset: str = "GSE186301") -> None:
         "GSE292644": "/root/prep/atlas_reconstruction/build/convert_gse292644.py",
         "GSE319096": "/root/prep/atlas_reconstruction/build/convert_gse319096.py",
     }
+    # Map dataset to its raw data directory (accounting for extract subdirs)
+    raw_dir_map = {
+        "GSE186301": f"{DATA_MOUNT}/GSE186301",
+        "GSE250378": f"{DATA_MOUNT}/atlas_reconstruction/extracted_GSE250378",
+        "GSE292644": f"{DATA_MOUNT}/GSE292644/extracted",
+        "GSE319096": f"{DATA_MOUNT}/atlas_reconstruction/extracted_GSE319096",
+    }
     if dataset not in script_map:
         raise SystemExit(f"Unknown dataset: {dataset}. Choose from {list(script_map)}")
     script = script_map[dataset]
-    raw_dir = f"{DATA_MOUNT}/{dataset}"
+    raw_dir = raw_dir_map[dataset]
     out_dir = f"{DATA_MOUNT}/processed/{dataset}"
     sheet = f"/root/prep/samples/{dataset}.csv"
     run_script(script, [
