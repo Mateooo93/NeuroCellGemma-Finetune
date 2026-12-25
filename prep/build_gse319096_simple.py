@@ -99,28 +99,47 @@ def main():
     skipped = 0
     all_names = None
 
+    # Pre-pass: compute common gene vocabulary across all NTC controls
+    print("Pre-pass: computing common gene vocabulary...")
+    common_set = None
+    ntc_cache = {}
+    for context, gene_files in sorted(contexts.items()):
+        if "NTC" not in gene_files:
+            continue
+        ntc_path = args.root / gene_files["NTC"]
+        try:
+            names, ntc_expr = load_and_pool(ntc_path, kg_keys, args.k, args.target_total, args.max_profiles)
+            ntc_cache[context] = (names, ntc_expr)
+            if common_set is None:
+                common_set = set(names)
+            else:
+                common_set.intersection_update(names)
+        except Exception as e:
+            print(f"  {context}: NTC load failed: {e}")
+    if not common_set:
+        raise ValueError("No common genes across NTC controls")
+    common_genes = sorted(common_set)
+    print(f"Common vocabulary: {len(common_genes)} genes")
+
+    from transformers import AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained("google/cellgemma-e4b")
+    eot = tokenizer.convert_tokens_to_ids("<turn|>")
+    if eot is None or eot == tokenizer.unk_token_id:
+        raise ValueError("Missing Gemma turn terminator")
+
     with tmp.open("w") as f:
         for context, gene_files in sorted(contexts.items()):
+            if context not in ntc_cache:
+                continue
             if "NTC" not in gene_files:
-                print(f"  {context}: no NTC, skipping")
                 continue
 
-            # Load NTC control
-            ntc_path = args.root / gene_files["NTC"]
-            try:
-                names, ntc_expr = load_and_pool(ntc_path, kg_keys, args.k, args.target_total, args.max_profiles)
-            except Exception as e:
-                print(f"  {context}: NTC load failed: {e}")
-                continue
-
-            if all_names is None:
-                all_names = names
-            elif names != all_names:
-                print(f"  {context}: gene mismatch, skipping")
-                continue
-
-            ntc_mean = ntc_expr.mean(axis=0)
-            genes = all_names
+            names, ntc_expr = ntc_cache[context]
+            # Reindex NTC to common genes
+            name_to_idx = {g: i for i, g in enumerate(names)}
+            common_idx = [name_to_idx[g] for g in common_genes if g in name_to_idx]
+            genes = [g for g in common_genes if g in name_to_idx]
+            ntc_mean = ntc_expr[:, common_idx].mean(axis=0)
             cell_type = context.split("_", 1)[1] if "_" in context else context
 
             for gene, fname in sorted(gene_files.items()):
@@ -153,9 +172,13 @@ def main():
                 except Exception as e:
                     skipped += 1
                     continue
-                if names != genes:
+                # Reindex to common genes
+                name_to_idx = {g: i for i, g in enumerate(names)}
+                common_idx = [name_to_idx[g] for g in genes if g in name_to_idx]
+                if len(common_idx) != len(genes):
                     skipped += 1
                     continue
+                expr = expr[:, common_idx]
 
                 for prof in expr:
                     delta = prof - ntc_mean
