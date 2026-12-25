@@ -40,47 +40,10 @@ PERTURBATION_BUILDERS = {
 
 
 def load_h5ad(path: Path):
-    """Load an h5ad file (minimal reader using h5py)."""
-    import h5py
-    import scipy.sparse as sp
-
-    with h5py.File(path, "r") as f:
-        # Try different h5ad layouts
-        if "X" in f:
-            X = f["X"]
-            if isinstance(X, h5py.Group):
-                data = X["data"][:]
-                indices = X["indices"][:]
-                indptr = X["indptr"][:]
-                shape = X["shape"][:]
-                matrix = sp.csr_matrix((data, indices, indptr), shape=shape)
-            else:
-                matrix = sp.csr_matrix(X[:])
-        elif "layers" in f and "counts" in f["layers"]:
-            X = f["layers"]["counts"]
-            if isinstance(X, h5py.Group):
-                data = X["data"][:]
-                indices = X["indices"][:]
-                indptr = X["indptr"][:]
-                shape = X["shape"][:]
-                matrix = sp.csr_matrix((data, indices, indptr), shape=shape)
-            else:
-                matrix = sp.csr_matrix(X[:])
-        else:
-            raise ValueError(f"Cannot find expression matrix in {path}")
-
-        # Read gene names
-        if "var" in f:
-            var = f["var"]
-            if "_index" in var:
-                genes = [g.decode() if isinstance(g, bytes) else str(g) for g in var["_index"][:]]
-            elif "gene_symbols" in var:
-                genes = [g.decode() if isinstance(g, bytes) else str(g) for g in var["gene_symbols"][:]]
-            else:
-                genes = [str(i) for i in range(matrix.shape[1])]
-        else:
-            genes = [str(i) for i in range(matrix.shape[1])]
-
+    """Load an h5ad file using the converter's own reader."""
+    sys.path.insert(0, str(Path(__file__).parent / "atlas_reconstruction" / "build"))
+    from sample_sheet_utils import read_h5ad_raw_minimal
+    matrix, barcodes, genes, slot = read_h5ad_raw_minimal(path)
     genes = [g.upper() for g in genes]
     return matrix, genes
 
