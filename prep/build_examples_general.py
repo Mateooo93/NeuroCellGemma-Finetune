@@ -48,28 +48,25 @@ def load_h5ad(path: Path):
     return matrix, genes
 
 
-def build_perturbation_text(row: pd.Series, kg: dict) -> str:
-    """Build the perturbation description from sample sheet row."""
-    ptype = row.get("perturbation_type", "")
-    traw = row.get("perturbation_raw", row.get("treatment", ""))
-    treatment = row.get("treatment", "")
+def build_perturbation_text(row, kg: dict) -> str:
+    """Build the perturbation description from sample sheet row (namedtuple)."""
+    ptype = getattr(row, "perturbation_type", "")
+    traw = getattr(row, "perturbation_raw", "") or getattr(row, "treatment", "")
+    treatment = getattr(row, "treatment", "")
 
     if ptype in ("crispr_kd", "crispr_ko", "het_lof"):
         gene = traw if traw and traw != "<TARGET>" else treatment
         if gene in kg:
             return prompts.knockdown_text(gene, kg)
-        # Try uppercase
         gene_upper = gene.upper()
         if gene_upper in kg:
             return prompts.knockdown_text(gene_upper, kg)
         raise ValueError(f"Gene '{gene}' not in kg_sentences")
     elif ptype == "small_molecule":
-        # For small molecules, we'd need SMILES - use treatment name as placeholder
         name = traw if traw else treatment
         return prompts.drug_text(name, "", 1.0)
     elif ptype in ("cytokine", "cytokine_tlr_combo"):
         gene = traw if traw else treatment
-        # Extract gene symbol from combo names like LPSIFNg_24h
         for candidate in ["IFNG", "TNF", "IL6", "LPS"]:
             if candidate.lower() in gene.lower():
                 if candidate in kg:
@@ -250,11 +247,11 @@ def main():
                         labels=[-100] * len(prefix) + ids,
                         n_prompt_tokens=len(prefix),
                         n_target_genes=len(chosen),
-                        cell_type=trow.get("cell_type", "unknown") if hasattr(trow, "get") else "unknown",
+                        cell_type=getattr(trow, "cell_type", "unknown"),
                         regime="unconditioned",
                         donor=donor,
                         treatment=treatment,
-                        perturbation=trow.get("perturbation_raw", treatment) if hasattr(trow, "get") else treatment,
+                        perturbation=getattr(trow, "perturbation_raw", treatment) or treatment,
                         split=split,
                     )
                     print(json.dumps(record), file=f)
