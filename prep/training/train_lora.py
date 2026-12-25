@@ -39,14 +39,17 @@ def partitions(rows):
     if not groups["train"]:
         raise ValueError("No training examples")
 
-    # Critical safety: no perturbation or donor leakage between train and held-out
-    train_perts = {r["perturbation"] for r in groups["train"]}
+    # Critical safety: no (perturbation, treatment) pair leakage between train and held-out.
+    # Same gene at different strengths (e.g. KO vs het LOF) is allowed — that tests
+    # generalization from complete to partial loss of function.
+    train_pairs = {(r["perturbation"], r.get("treatment", "")) for r in groups["train"]}
     train_donors = {r["donor"] for r in groups["train"]}
     for split_name in ("donor", "perturbation", "both"):
         for r in groups[split_name]:
-            if r["perturbation"] in train_perts and split_name in ("perturbation", "both"):
+            pair = (r["perturbation"], r.get("treatment", ""))
+            if pair in train_pairs and split_name in ("perturbation", "both"):
                 raise ValueError(
-                    f"Perturbation leakage: '{r['perturbation']}' in both train and {split_name}"
+                    f"Perturbation leakage: {pair} in both train and {split_name}"
                 )
             if r["donor"] in train_donors and split_name in ("donor", "both"):
                 raise ValueError(
