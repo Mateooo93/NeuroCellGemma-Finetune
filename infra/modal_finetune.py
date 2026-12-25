@@ -224,6 +224,17 @@ def build(
     data.commit()
 
 
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 2, memory=16384)
+def build_scn2a() -> None:
+    """Build GSE292644 examples using the simple hardcoded script."""
+    run_script("/root/prep/build_scn2a_simple.py", [
+        "--root", f"{DATA_MOUNT}/processed/GSE292644",
+        "--kg", f"{DATA_MOUNT}/meta/kg_sentences.json",
+        "--out", f"{DATA_MOUNT}/processed/examples_gse292644.jsonl",
+    ])
+    data.commit()
+
+
 @app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 4, memory=32768)
 def build_general(dataset: str = "GSE292644") -> None:
     """Build training examples from converter-produced h5ad files.
