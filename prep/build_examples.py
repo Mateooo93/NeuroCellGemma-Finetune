@@ -1,153 +1,122 @@
-"""Build fine-tuning examples from 10x gene matrices.
-
-Reads a sample sheet (file, donor, treatment), pools cells, computes a
-dataset-wide mean shift from the treated/control pairs, and writes one JSONL
-record per pair with the prompt and the target already tokenised.
-
-    python prep/build_examples.py --samples prep/samples/GSE311173.csv \
-        --root /data/GSE311173 --kg /data/meta/kg_sentences.json \
-        --out /data/processed/examples_gse311173.jsonl
-"""
-
-from __future__ import annotations
-
+"""Build GSE311173 development examples from matched mixed-glia samples."""
 import argparse
 import json
-import pathlib
-import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
 from neurocell import prompts
-from neurocell.inputs import build_profiles
+from neurocell.inputs import build_profiles, scale_and_log
 
-TREATMENT_TEXT = {
-    "IFN": lambda kg: prompts.cytokine_text("IFNG", kg),
-    "TNF": lambda kg: prompts.cytokine_text("TNF", kg),
-}
-TREATMENT_GENE = {"IFN": "IFNG", "TNF": "TNF"}
+TREATMENTS = {"IFN": "IFNG", "TNF": "TNF"}
+EXCLUDED = {"4396", "RL1612", "RL2122", "RL2128", "RL2105"}
 
 
-def load_profiles(path: pathlib.Path, genes: list[str], vocabulary: set[str], k: int) -> np.ndarray:
-    """Pooled profiles for one sample, reindexed onto the shared gene order.
+def split_pairs(samples, plan):
+    pairs = set(zip(samples.donor, samples.treatment))
+    if len(pairs) != len(samples) or samples.file.duplicated().any() or samples.isna().any().any():
+        raise ValueError("Duplicate or incomplete sample")
+    donors = set(samples.donor)
+    hd, ht = set(plan["held_donors"]), set(plan["held_treatments"])
+    if not (set() < hd < donors and set() < ht < set(TREATMENTS)) or donors & EXCLUDED:
+        raise ValueError("Invalid holdouts or excluded donor")
+    if pairs != {(d, t) for d in donors for t in [*TREATMENTS, "MG"]}:
+        raise ValueError("Expected matched vehicle, IFN and TNF for every donor")
+    return {(d, t): ("both" if t in ht else "donor") if d in hd else
+            ("perturbation" if t in ht else "train")
+            for d, t in sorted(pairs) if t != "MG"}
 
-    Different samples can be missing different genes; a shared width is required
-    because the mean shift and the baseline are computed across samples.
-    """
+
+def pool(a, genes, k, cap, mito):
     import scanpy as sc
-
-    adata = sc.read_10x_h5(str(path), gex_only=True)
-    adata.var_names_make_unique()
-    sc.pp.filter_cells(adata, min_genes=500)
-    present = [g for g in genes if g in set(adata.var_names)]
-    adata = adata[:, present]
-    returned, expression, _ = build_profiles(
-        adata.X,
-        list(adata.var_names),
-        np.array(["mixed_glia_microglia"] * adata.n_obs),
-        np.array(["dummy"] * adata.n_obs),
-        vocabulary,
-        cell_types=["mixed_glia_microglia"],
-        k=k,
-    )
-    position = {gene: i for i, gene in enumerate(genes)}
-    aligned = np.zeros((expression.shape[0], len(genes)), dtype=np.float32)
-    for column, gene in enumerate(returned):
-        aligned[:, position[gene]] = expression[:, column]
-    missing = len(genes) - len(returned)
-    if missing:
-        print(f"    {missing} genes absent in this sample, filled with zero")
-    return aligned
+    sc.pp.filter_cells(a, min_genes=500)
+    total = np.asarray(a.X.sum(axis=1)).ravel()
+    mt = a.var_names.str.startswith("MT-")
+    if not mt.any():
+        raise ValueError("Missing mitochondrial features for QC")
+    keep = np.flatnonzero(np.asarray(a.X[:, mt].sum(axis=1)).ravel() <= mito * total)
+    # Bound the quadratic assignment problem for the development subset.
+    if cap and len(keep) > max(2, cap) * k:
+        keep = np.random.default_rng(42).choice(keep, max(2, cap) * k, replace=False)
+    subset = a[keep, genes]
+    names, expr, _ = build_profiles(subset.X, genes, np.repeat("mixed", len(keep)),
+                                    np.repeat("sample", len(keep)), set(genes), k=k)
+    if names != genes:
+        raise ValueError("Gene alignment changed during pooling")
+    # Parent uses a sample-specific median. Undo log1p and rescale to common depth.
+    return scale_and_log(np.expm1(expr[:cap or None].astype(float)), 10000.0)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--samples", required=True)
-    parser.add_argument("--root", required=True)
-    parser.add_argument("--kg", required=True)
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--k", type=int, default=20)
-    parser.add_argument("--top-genes", type=int, default=500)
-    parser.add_argument("--min-delta", type=float, default=0.05)
-    parser.add_argument("--max-new-profiles", type=int, default=None)
-    args = parser.parse_args()
+def records(profiles, splits, genes, kg, tokenizer, top, minimum):
+    eot = tokenizer.convert_tokens_to_ids("<turn|>")
+    if eot is None or eot == tokenizer.unk_token_id:
+        raise ValueError("Missing Gemma turn terminator")
+    for (donor, treatment), split in splits.items():
+        # One training cytokine after holdout. Use full response without a prior.
+        control = profiles[donor, "MG"].mean(axis=0)
+        source = prompts.top_genes(control, genes)
+        gene = TREATMENTS[treatment]
+        body = prompts.build_prompt("unconditioned", prompts.cytokine_text(gene, kg), source)
+        prefix = tokenizer.encode(prompts.wrap_prompt(body), add_special_tokens=False)
+        for treated in profiles[donor, treatment]:
+            delta = treated - control
+            idx = np.argsort(-np.abs(delta), kind="stable")
+            chosen = idx[np.abs(delta[idx]) >= minimum][:top]
+            if not len(chosen):
+                raise ValueError("Empty target")
+            target = " ".join(("+" if delta[i] > 0 else "-") + genes[i] for i in chosen)
+            ids = tokenizer.encode(target, add_special_tokens=False)
+            if tokenizer.decode(ids).split() != target.split():
+                raise ValueError("Signed gene list failed round trip")
+            ids.append(eot)
+            yield dict(input_ids=prefix + ids, labels=[-100] * len(prefix) + ids,
+                       n_prompt_tokens=len(prefix), n_target_genes=len(chosen),
+                       cell_type="mixed_glia_microglia", regime="unconditioned",
+                       donor=donor, treatment=treatment, perturbation=gene, split=split)
 
-    root = pathlib.Path(args.root)
-    samples = pd.read_csv(args.samples)
-    with open(args.kg, encoding="utf-8") as handle:
-        kg = json.load(handle)
-    vocabulary = set(kg)
 
-    # Gene order must match across samples; use the first sample's vocabulary genes.
+def main():
     import scanpy as sc
+    from transformers import AutoTokenizer
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("samples", "root", "kg", "out"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--k", type=int, default=20)
+    p.add_argument("--top-genes", type=int, default=500)
+    p.add_argument("--min-delta", type=float, default=0.05)
+    p.add_argument("--max-new-profiles", type=int, default=4)
+    p.add_argument("--max-mito", type=float, default=0.2)
+    args = p.parse_args()
+    if not (3 <= args.k <= 20 and 1 <= args.top_genes <= 1000 and args.min_delta > 0
+            and args.max_new_profiles >= 0 and 0 < args.max_mito <= 1):
+        p.error("Invalid QC, target or pooling settings")
+    samples = pd.read_csv(args.samples, dtype=str)
+    splits = split_pairs(samples, json.loads(args.samples.with_suffix(".splits.json").read_text()))
+    kg = json.loads(args.kg.read_text())
+    common = set(kg)
 
-    first = sc.read_10x_h5(str(root / samples.iloc[0]["file"]), gex_only=True)
-    first.var_names_make_unique()
-    genes = [g for g in first.var_names if g in vocabulary]
-    del first
-    print(f"genes in common vocabulary: {len(genes)}")
+    def read(file):
+        a = sc.read_10x_h5(str(args.root / file), gex_only=True)
+        a.var_names = a.var_names.str.upper()
+        a.var_names_make_unique()
+        return a
 
-    profiles: dict[tuple[str, str], np.ndarray] = {}
-    for row in samples.itertuples():
-        key = (row.donor, row.treatment)
-        if key in profiles:
-            continue
-        expression = load_profiles(root / row.file, genes, vocabulary, args.k)
-        if args.max_new_profiles:
-            expression = expression[: args.max_new_profiles]
-        profiles[key] = expression
-        print(f"  {row.donor:8s} {row.treatment:4s} -> {expression.shape[0]} profiles")
-
-    # Mean expression per sample, on the common gene order.
-    means = {key: value.mean(axis=0) for key, value in profiles.items()}
-    pairs = [
-        (row.donor, row.treatment)
-        for row in samples.itertuples()
-        if row.treatment in TREATMENT_TEXT
-    ]
-    deltas = [means[(donor, treatment)] - means[(donor, "MG")] for donor, treatment in pairs]
-    mean_delta = np.mean(deltas, axis=0)
-    print(f"mean shift: {len(mean_delta)} genes, range {mean_delta.min():.3f} to {mean_delta.max():.3f}")
-
-    import transformers
-
-    tokenizer = transformers.AutoTokenizer.from_pretrained("google/cellgemma-e4b")
-    out = pathlib.Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    written = 0
-    with open(out, "w", encoding="utf-8") as sink:
-        for donor, treatment in pairs:
-            control_profiles = profiles[(donor, "MG")]
-            treated_profiles = profiles[(donor, treatment)]
-            for index, treated in enumerate(treated_profiles):
-                control = control_profiles[index % len(control_profiles)]
-                baseline = prompts.mean_global_expression(control, genes, dict(zip(genes, mean_delta)))
-                delta = treated - baseline
-                order = np.argsort(-np.abs(delta))
-                chosen = [i for i in order if abs(delta[i]) >= args.min_delta][: args.top_genes]
-                if not chosen:
-                    continue
-                target = " ".join(("+" if delta[i] > 0 else "-") + genes[i] for i in chosen)
-                source = prompts.top_genes(control, genes)
-                mean_text = prompts.top_genes(baseline, genes)
-                pert = TREATMENT_TEXT[treatment](kg)
-                body = prompts.build_prompt("global", pert, source, mean_text)
-                prompt_ids = tokenizer(prompts.wrap_prompt(body), add_special_tokens=False)["input_ids"]
-                target_ids = tokenizer(target, add_special_tokens=False)["input_ids"] + [tokenizer.eos_token_id]
-                record = {
-                    "input_ids": prompt_ids + target_ids,
-                    "labels": [-100] * len(prompt_ids) + target_ids,
-                    "cell_type": "mixed_glia_microglia",
-                    "donor": donor,
-                    "treatment": treatment,
-                    "perturbation": TREATMENT_GENE[treatment],
-                    "n_target_genes": len(chosen),
-                    "n_prompt_tokens": len(prompt_ids),
-                }
-                sink.write(json.dumps(record) + "\n")
-                written += 1
-    print(f"wrote {written} examples to {out}")
+    for file in samples.file:
+        common.intersection_update(read(file).var_names)
+    genes = sorted(common)
+    if len(genes) < 1000:
+        raise ValueError("Insufficient shared vocabulary")
+    profiles = {(r.donor, r.treatment): pool(read(r.file), genes, args.k,
+                args.max_new_profiles, args.max_mito) for r in samples.itertuples()}
+    tokenizer = AutoTokenizer.from_pretrained("google/cellgemma-e4b")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = args.out.with_suffix(".jsonl.tmp")
+    with tmp.open("w") as f:
+        for i, row in enumerate(records(profiles, splits, genes, kg, tokenizer,
+                                        args.top_genes, args.min_delta), 1):
+            print(json.dumps(row), file=f)
+    tmp.replace(args.out)
+    print(f"Wrote {i} examples to {args.out}")
 
 
 if __name__ == "__main__":

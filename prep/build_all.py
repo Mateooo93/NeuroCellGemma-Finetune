@@ -4,8 +4,8 @@ Run after ``scripts/fetch_data.py`` and, for archived sources, after unpacking
 them. For every sample sheet in ``prep/samples/`` it calls
 ``prep/build_examples.py`` and then validates the result.
 
-    python prep/build_all.py --data data
-    python prep/build_all.py --data data --only GSE311173
+    python prep/build_all.py --data data/raw
+    python prep/build_all.py --data data/raw --only GSE311173
 
 A sample sheet is a CSV named after the dataset with columns:
     file, donor, treatment
@@ -34,7 +34,8 @@ def validate(path: pathlib.Path) -> dict:
             rows += 1
             labels = record["labels"]
             first_target = next((i for i, value in enumerate(labels) if value != -100), None)
-            if first_target is None or any(value != -100 for value in labels[:first_target]):
+            if (not first_target or first_target != record["n_prompt_tokens"]
+                    or labels[first_target:] != record["input_ids"][first_target:]):
                 bad_mask += 1
             prompt_lengths.append(record.get("n_prompt_tokens", 0))
             target_lengths.append(record.get("n_target_genes", 0))
@@ -49,7 +50,7 @@ def validate(path: pathlib.Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", default="data")
+    parser.add_argument("--data", default="data/raw")
     parser.add_argument("--only", default=None, help="dataset id to build; default all sheets")
     parser.add_argument("--kg", default=None)
     parser.add_argument("--k", type=int, default=20)
@@ -76,7 +77,7 @@ def main() -> None:
         if not root.exists():
             print(f"skip {dataset}: {root} not downloaded")
             continue
-        out = processed / f"examples_{dataset}.jsonl"
+        out = processed / f"examples_{dataset.lower()}.jsonl"
         command = [
             sys.executable, str(pathlib.Path(__file__).parent / "build_examples.py"),
             "--samples", str(sheet),
@@ -90,9 +91,10 @@ def main() -> None:
         print(f"== {dataset}")
         result = subprocess.run(command, check=False)
         if result.returncode != 0 or not out.exists():
-            print(f"failed: {dataset}")
-            continue
+            sys.exit(f"failed: {dataset}")
         summary = validate(out)
+        if summary["bad_label_masks"] or not summary["examples"]:
+            sys.exit(f"Invalid dataset: {summary}")
         summaries.append(summary)
         print(f"   {summary}")
 

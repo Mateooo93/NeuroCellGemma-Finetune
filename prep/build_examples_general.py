@@ -50,12 +50,33 @@ def load_h5ad(path: Path):
 
 def build_perturbation_text(row, kg: dict) -> str:
     """Build the perturbation description from sample sheet row (namedtuple)."""
-    ptype = getattr(row, "perturbation_type", "")
+    ptype = getattr(row, "perturbation_type", "") or ""
     traw = getattr(row, "perturbation_raw", "") or getattr(row, "treatment", "")
     treatment = getattr(row, "treatment", "")
 
-    if ptype in ("crispr_kd", "crispr_ko", "het_lof"):
+    # Infer perturbation_type if not explicitly set
+    if not ptype:
+        t_upper = treatment.upper()
+        if t_upper in ("CTRL", "CONTROL", "MG", "NTC", "UNT", "VEHICLE", "DMSO"):
+            ptype = "control"
+        elif any(x in t_upper for x in ("KO", "KD", "CRISPR", "G1744X", "LOF")):
+            ptype = "crispr_ko"
+        elif any(x in t_upper for x in ("IFN", "TNF", "IL6", "LPS")):
+            ptype = "cytokine"
+        else:
+            ptype = "crispr_ko"  # default for genetic perturbation datasets
+
+    if ptype == "control":
+        raise ValueError("Control sample - not a perturbation")
+    elif ptype in ("crispr_kd", "crispr_ko", "het_lof"):
         gene = traw if traw and traw != "<TARGET>" else treatment
+        # For GSE292644, treatment is KO/G1744X but the gene is SCN2A
+        # Extract gene from treatment name if it contains one
+        if gene in ("KO", "G1744X", "CTRL"):
+            # Try to find the gene from the file name or donor
+            file_name = getattr(row, "file", "")
+            if "SCN2A" in file_name.upper():
+                gene = "SCN2A"
         if gene in kg:
             return prompts.knockdown_text(gene, kg)
         gene_upper = gene.upper()
