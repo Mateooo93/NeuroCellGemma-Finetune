@@ -45,7 +45,7 @@ def classify(atlas, gene_names: list[str], cell_type: pd.Series) -> np.ndarray:
 
 def build_pilot_profiles(atlas_path: Path, kg_path: Path, out_dir: Path,
                           cells_per_donor: int = 100, donors: int = 2,
-                          profiles_per_type: int = 1, k: int = 20, seed: int = 0):
+                          profiles_per_type: int = 2, k: int = 20, seed: int = 0):
     """Build pilot profiles using the same logic as scripts/build_pilot_profiles.py."""
     sys.path.insert(0, "/src")
     from neurocell.cellxgene import Atlas
