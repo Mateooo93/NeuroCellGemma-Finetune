@@ -50,6 +50,49 @@ from sample_sheet_utils import (
     write_sample_sheet,
 )
 
+# Ensembl ID -> gene symbol mapping (built by build_gene_map.py)
+_GENE_MAP: dict[str, str] | None = None
+
+
+def _load_gene_map() -> dict[str, str]:
+    global _GENE_MAP
+    if _GENE_MAP is None:
+        map_path = pathlib.Path("/data/meta/ensembl_to_symbol.tsv")
+        if not map_path.exists():
+            # Try relative path for local testing
+            map_path = pathlib.Path(__file__).parent / "ensembl_to_symbol.tsv"
+        _GENE_MAP = {}
+        if map_path.exists():
+            with open(map_path) as f:
+                next(f)  # header
+                for line in f:
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) == 2:
+                        _GENE_MAP[parts[0]] = parts[1]
+            print(f"Loaded {len(_GENE_MAP)} Ensembl->symbol mappings from {map_path}")
+        else:
+            print(f"WARNING: gene map not found at {map_path}, using raw IDs")
+    return _GENE_MAP
+
+
+def _map_genes_to_symbols(gene_ids: list[str]) -> list[str]:
+    """Map Ensembl IDs (with version) to gene symbols. Falls back to original ID."""
+    mapping = _load_gene_map()
+    if not mapping:
+        return gene_ids
+    result = []
+    n_mapped = 0
+    for gid in gene_ids:
+        clean = str(gid).split(".")[0]
+        symbol = mapping.get(clean)
+        if symbol:
+            result.append(symbol)
+            n_mapped += 1
+        else:
+            result.append(str(gid))
+    print(f"  Mapped {n_mapped}/{len(gene_ids)} Ensembl IDs to symbols")
+    return result
+
 # Exact verified pairing from GSE250378_filelist.txt
 LIBRARY_PAIRS = [
     ("D0_Lib1", "7978114", "7978117"),
@@ -164,6 +207,25 @@ def main() -> None:
 
             tx_fp = _open_h5ad_maybe_gz(_find_lib_file(raw_dir, gsm_10x, lib, "10X"), tmp)
             tx_X, tx_bc, tx_genes, tx_slot = read_h5ad_raw_minimal(tx_fp, prefer_barcode_col=True)
+
+            # GSE250378 10X files have numeric IDs in var/gene_name.
+            # Read Ensembl IDs from var/gene_id and map to symbols.
+            import h5py
+            with h5py.File(tx_fp, "r") as f:
+                var_grp = f["var"]
+                if "gene_id" in var_grp:
+                    ensembl_ids = [x.decode() if isinstance(x, bytes) else str(x)
+                                   for x in var_grp["gene_id"][:]]
+                    tx_genes = _map_genes_to_symbols(ensembl_ids)
+                elif "_index" in var_grp.attrs:
+                    idx_key = var_grp.attrs["_index"]
+                    if isinstance(idx_key, bytes):
+                        idx_key = idx_key.decode()
+                    if idx_key in var_grp:
+                        ensembl_ids = [x.decode() if isinstance(x, bytes) else str(x)
+                                       for x in var_grp[idx_key][:]]
+                        tx_genes = _map_genes_to_symbols(ensembl_ids)
+
             if tx_fp != _find_lib_file(raw_dir, gsm_10x, lib, "10X"):
                 tx_fp.unlink(missing_ok=True)
             if not check_integer_counts(tx_X):

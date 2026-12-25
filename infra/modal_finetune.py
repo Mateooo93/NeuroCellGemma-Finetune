@@ -306,3 +306,10 @@ def evaluate(
     run_script("/root/prep/evaluate_pilot.py", args)
     runs.commit()
     data.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 30, memory=8192)
+def build_gene_map() -> None:
+    """Download GENCODE GTF and build Ensembl ID -> gene symbol mapping."""
+    run_script("/root/prep/build_gene_map.py", ["/data/meta/ensembl_to_symbol.tsv"])
+    data.commit()
