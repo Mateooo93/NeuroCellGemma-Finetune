@@ -63,6 +63,12 @@ ITEMS: list[Item] = gse309354_files() + [
     Item("core", "GSE292644/GSE292644_RAW.tar",
          "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE292nnn/GSE292644/suppl/GSE292644_RAW.tar",
          1_700_000_000),
+    Item("core", "igvf/IGVFFI6916RLYF.h5",
+         "https://api.data.igvf.org/tabular-files/IGVFFI6916RLYF/@@download/IGVFFI6916RLYF.h5",
+         4_900_000_000),
+    Item("core", "igvf/IGVFFI7085MUTI.csv.gz",
+         "https://api.data.igvf.org/tabular-files/IGVFFI7085MUTI/@@download/IGVFFI7085MUTI.csv.gz",
+         200_000),
     Item("core", "GSE311173/GSE311173_RAW.tar",
          "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE311nnn/GSE311173/suppl/GSE311173_RAW.tar", 400_000_000),
     Item("core", "GSE186301/GSE186301_Counts_ProteinCodingGenes.txt.gz",
@@ -167,7 +173,7 @@ def main() -> None:
     args = parser.parse_args()
     wanted = {group.strip() for group in args.groups.split(",") if group.strip()}
     filters = {"smoke": "GSE311173/", "asd": "atlas_reconstruction/GSE250378_",
-               "tier1": "GSE292644/", "scn2a": "GSE292644/"}
+               "tier1": "GSE292644/", "scn2a": "GSE292644/", "igvf": "igvf/"}
     if wanted - set(filters) - {item.group for item in ITEMS}:
         parser.error("Unknown download group")
     items = [item for item in ITEMS if item.group in wanted or

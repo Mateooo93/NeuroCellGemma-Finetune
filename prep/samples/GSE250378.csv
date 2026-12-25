@@ -1,0 +1,10 @@
+file,donor,treatment,gsm,control_treatment,cell_type,perturbation_type,perturbation_raw,format,n_cells
+GSE250378_D0_Lib1_<TARGET>.h5ad,AICS-0090_cl391__D0_Lib1,<TARGET>,7978114;7978117,NTC,npc_cortical_D0,crispr_kd,,h5ad,
+GSE250378_D0_Lib2_<TARGET>.h5ad,AICS-0090_cl391__D0_Lib2,<TARGET>,7978115;7978118,NTC,npc_cortical_D0,crispr_kd,,h5ad,
+GSE250378_D0_Lib3_<TARGET>.h5ad,AICS-0090_cl391__D0_Lib3,<TARGET>,7978116;7978119,NTC,npc_cortical_D0,crispr_kd,,h5ad,
+GSE250378_D2_Lib1_<TARGET>.h5ad,AICS-0090_cl391__D2_Lib1,<TARGET>,7978120;7978123,NTC,npc_cortical_D2,crispr_kd,,h5ad,
+GSE250378_D2_Lib2_<TARGET>.h5ad,AICS-0090_cl391__D2_Lib2,<TARGET>,7978121;7978124,NTC,npc_cortical_D2,crispr_kd,,h5ad,
+GSE250378_D2_Lib3_<TARGET>.h5ad,AICS-0090_cl391__D2_Lib3,<TARGET>,7978122;7978125,NTC,npc_cortical_D2,crispr_kd,,h5ad,
+GSE250378_D4_Lib1_<TARGET>.h5ad,AICS-0090_cl391__D4_Lib1,<TARGET>,7978126;7978129,NTC,npc_cortical_D4,crispr_kd,,h5ad,
+GSE250378_D4_Lib2_<TARGET>.h5ad,AICS-0090_cl391__D4_Lib2,<TARGET>,7978127;7978130,NTC,npc_cortical_D4,crispr_kd,,h5ad,
+GSE250378_D4_Lib3_<TARGET>.h5ad,AICS-0090_cl391__D4_Lib3,<TARGET>,7978128;7978131,NTC,npc_cortical_D4,crispr_kd,,h5ad,
