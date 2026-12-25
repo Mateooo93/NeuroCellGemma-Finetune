@@ -146,9 +146,7 @@ def main():
 
                 for gene in valid_genes:
                     gene_path = args.root / f"{prefix}{gene}.h5ad"
-                    if not gene_path.exists():
-                        continue
-
+                    # Don't use exists() — just try to load and catch errors
                     # Determine split
                     if gene in HELD_GENES and context == HELD_CONTEXT:
                         split = "both"
@@ -172,13 +170,18 @@ def main():
 
                     try:
                         names, expr = load_and_pool(gene_path, kg_keys, args.k, args.target_total, args.max_profiles)
-                    except Exception:
+                    except Exception as e:
+                        if skipped < 5:
+                            print(f"  load failed {gene}: {type(e).__name__}: {e}")
                         skipped += 1
                         continue
                     if names != genes:
+                        if skipped < 5:
+                            print(f"  gene mismatch {gene}: {len(names)} vs {len(genes)}")
                         skipped += 1
                         continue
 
+                    n_written = 0
                     for prof in expr:
                         delta = prof - ntc_mean
                         idx = np.argsort(-np.abs(delta), kind="stable")
@@ -207,6 +210,9 @@ def main():
                         )
                         print(json.dumps(record), file=f)
                         count += 1
+                        n_written += 1
+                    if n_written == 0 and skipped < 10:
+                        print(f"  0 profiles from {gene} (expr shape: {expr.shape})")
 
                 print(f"  {day}_{lib}: done (total {count})")
 
