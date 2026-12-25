@@ -3,10 +3,11 @@
 The point: downloads and training happen on Modal's network and GPUs, so
 nothing large has to cross a slow home connection.
 
-    modal run infra/modal_finetune.py::fetch --groups core,atlas
+    modal run infra/modal_finetune.py::fetch --groups smoke
     modal run infra/modal_finetune.py::extract
+    modal run infra/modal_finetune.py::build
     modal run infra/modal_finetune.py::du
-    modal run infra/modal_finetune.py::train --data /data --out /runs/lora-1
+    modal run infra/modal_finetune.py::train --out /runs/lora-1
 
 Volumes (created on first use):
 * ``ncft-data``  mounted at ``/data``: raw downloads and processed examples.
@@ -38,7 +39,7 @@ image = (
     modal.Image.debian_slim(python_version="3.12")
     .uv_pip_install(
         "torch",
-        "transformers",
+        "transformers>=5.5,<6",
         "peft",
         "datasets",
         "accelerate",
@@ -77,7 +78,7 @@ def run_script(name: str, arguments: list[str]) -> None:
     timeout=60 * 60 * 6,
     memory=8192,
 )
-def fetch(groups: str = "core,validation,atlas,recon,predictions", checksums: bool = True) -> None:
+def fetch(groups: str = "smoke", checksums: bool = True) -> None:
     """Download the datasets into the data volume, resuming where possible."""
     arguments = ["--dest", DATA_MOUNT, "--groups", groups]
     if checksums:
@@ -87,13 +88,14 @@ def fetch(groups: str = "core,validation,atlas,recon,predictions", checksums: bo
 
 
 @app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 2, memory=8192)
-def extract(patterns: str = "GSE311173_RAW.tar,GSE319096_RAW.tar,GSE250378_RAW.tar") -> None:
+def extract(patterns: str = "GSE311173_RAW.tar,GSE292644_RAW.tar,GSE319096_RAW.tar,GSE250378_RAW.tar") -> None:
     """Unpack the archives inside the data volume, keeping the archives."""
     import tarfile
 
     target = Path(DATA_MOUNT)
     archives = {
         "GSE311173_RAW.tar": target / "GSE311173",
+        "GSE292644_RAW.tar": target / "GSE292644" / "extracted",
         "GSE319096_RAW.tar": target / "atlas_reconstruction" / "extracted_GSE319096",
         "GSE250378_RAW.tar": target / "atlas_reconstruction" / "extracted_GSE250378",
     }
@@ -130,20 +132,20 @@ def du() -> None:
 
 @app.function(
     image=image,
-    gpu="L40S",
-    memory=65536,
-    timeout=60 * 60 * 12,
+    gpu="L4",
+    memory=24576,
+    timeout=60 * 60 * 4,
     volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
 )
 def train(
-    examples: str = f"{DATA_MOUNT}/processed/examples.jsonl",
+    examples: str = f"{DATA_MOUNT}/processed/examples_gse311173.jsonl",
     out: str = f"{RUNS_MOUNT}/lora-1",
     epochs: float = 1.0,
     learning_rate: float = 1e-4,
     rank: int = 16,
     resume: bool = True,
 ) -> None:
-    """LoRA training. Requires ``training/train_lora.py`` in this repository."""
+    """LoRA training on L4 (~$0.80/hr). Requires ``training/train_lora.py``."""
     script = Path("/root/prep/training/train_lora.py")
     if not script.exists():
         raise SystemExit(
@@ -158,6 +160,32 @@ def train(
         "--rank", str(rank),
     ] + (["--resume"] if resume else []))
     runs.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 2, memory=16384)
+def convert(dataset: str = "GSE186301") -> None:
+    """Run a super-agent converter script for one dataset.
+
+    Available: GSE186301, GSE250378, GSE292644, GSE319096
+    """
+    script_map = {
+        "GSE186301": "/root/prep/atlas_reconstruction/build/convert_gse186301.py",
+        "GSE250378": "/root/prep/atlas_reconstruction/build/convert_gse250378.py",
+        "GSE292644": "/root/prep/atlas_reconstruction/build/convert_gse292644.py",
+        "GSE319096": "/root/prep/atlas_reconstruction/build/convert_gse319096.py",
+    }
+    if dataset not in script_map:
+        raise SystemExit(f"Unknown dataset: {dataset}. Choose from {list(script_map)}")
+    script = script_map[dataset]
+    raw_dir = f"{DATA_MOUNT}/{dataset}"
+    out_dir = f"{DATA_MOUNT}/processed/{dataset}"
+    sheet = f"/root/prep/samples/{dataset}.csv"
+    run_script(script, [
+        "--raw-dir", raw_dir,
+        "--out-dir", out_dir,
+        "--sheet", sheet,
+    ])
+    data.commit()
 
 
 @app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 60 * 3, memory=16384)
