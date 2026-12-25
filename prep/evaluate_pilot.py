@@ -143,6 +143,24 @@ def load_model_with_adapter(base_model_id: str, adapter_path: str | None):
     return model, tokenizer
 
 
+def pick_silent_gene(genes: list[str], expression: np.ndarray, meta: pd.DataFrame,
+                     cell_type: str, exclude: set[str]) -> str:
+    """A vocabulary gene with no counts in any profile of this cell type."""
+    rows = np.flatnonzero(meta["cell_type"].to_numpy() == cell_type)
+    silent = [g for i, g in enumerate(genes) if g not in exclude and expression[rows, i].max() == 0]
+    if not silent:
+        raise ValueError(f"no silent gene available for {cell_type}")
+    return sorted(silent)[0]
+
+
+def scramble_smiles(smiles: str, seed: int) -> str:
+    """Character order shuffled; a different string, not a different molecule."""
+    import random
+    characters = list(smiles)
+    random.Random(seed).shuffle(characters)
+    return "".join(characters)
+
+
 def generate_predictions(model, tokenizer, profiles_dir: Path, perturbations_csv: Path,
                           kg_path: Path, seeds: tuple = (0, 1, 2),
                           max_new_tokens: int = 2200) -> list[dict]:
@@ -170,6 +188,11 @@ def generate_predictions(model, tokenizer, profiles_dir: Path, perturbations_csv
         stop_ids.append(eot)
     stop_ids = [i for i in stop_ids if i is not None]
 
+    # Real targets (non-negative-control) for silent gene exclusion
+    real_targets = {
+        t for t in perturbations.loc[perturbations["role"] != "negative_control", "target"] if t
+    }
+
     import torch
     results = []
 
@@ -177,20 +200,30 @@ def generate_predictions(model, tokenizer, profiles_dir: Path, perturbations_csv
         expr = expression[idx]
         source = prompts.top_genes(expr, genes)
         profile_id = row["profile_id"]
+        cell_type = row["cell_type"]
 
         for pert in perturbations.itertuples():
-            # Build perturbation text
+            # Build perturbation text (same logic as original runner.py)
             if pert.type == "knockdown":
-                target = pert.target if pert.target != "__SILENT__" else "MYC"
+                if pert.target == "__SILENT__":
+                    target = pick_silent_gene(genes, expression, meta, cell_type, real_targets)
+                else:
+                    target = pert.target
                 if target in kg:
                     ptext = prompts.knockdown_text(target, kg)
                 else:
                     ptext = f"Gene knockdown: {target}"
             elif pert.type == "cytokine":
                 ptext = prompts.cytokine_text(pert.target, kg)
-            elif pert.type in ("drug", "scrambled_smiles"):
+            elif pert.type == "drug":
                 conc = float(pert.concentration_um) if pert.concentration_um else 1.0
                 ptext = prompts.drug_text(pert.name, pert.smiles, conc)
+            elif pert.type == "scrambled_smiles":
+                parent_id = pert.perturbation_id.replace("_scrambled", "")
+                parent = perturbations[perturbations["perturbation_id"] == parent_id].iloc[0]
+                scrambled = scramble_smiles(parent["smiles"], 0)
+                conc = float(pert.concentration_um) if pert.concentration_um else 1.0
+                ptext = prompts.drug_text(pert.name, scrambled, conc)
             else:
                 ptext = pert.name
 
@@ -216,7 +249,7 @@ def generate_predictions(model, tokenizer, profiles_dir: Path, perturbations_csv
 
                 results.append({
                     "profile_id": profile_id,
-                    "cell_type": row["cell_type"],
+                    "cell_type": cell_type,
                     "donor_id": str(row["donor_id"]),
                     "perturbation_id": pert.perturbation_id,
                     "perturbation_type": pert.type,
