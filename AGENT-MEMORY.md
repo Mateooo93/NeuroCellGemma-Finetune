@@ -98,3 +98,16 @@ Unified agent memory system created. All agents working on this project should r
 - Run fine-tuned-only eval: `--models v3,astra,v4` (skips base, which runs free on Kaggle)
 - Merge script: `prep/merge_eval_results.py` combines Kaggle + Modal results
 - **Next**: Launch 3-way eval when V4 training completes
+
+## 2026-12-26 16:35 — v4-agent
+**3-WAY EVAL LAUNCHED AND RUNNING** (gaming-oars, H100).
+- App: `ap-9cBtrxWyIltx0lGNCAhMbV` (detached)
+- Models: v3, astra, v4 (base model runs free on Kaggle)
+- Panel: 579 prompts × 3 seeds × 3 models = 5,211 generations, 291 batches
+- Primary: 193 prompts covering 103 unseen knockdown targets
+- Output: `/runs/base_v3_astra_v4_evaluation_v1/` on `ncft-runs` (gaming-oars)
+- Time allowance: 200 minutes (~$14 max on H100)
+- Progress at launch: 8/291 batches in first 2 min (~4 batches/min pace)
+- Monitor cron: `995e06b7` (120s interval)
+- Kaggle baseline (`mateomanceron/cellgemma-baseline-eval`): still QUEUED
+- **Next**: When eval completes, download results, merge with Kaggle baseline, document in `docs/RESULTS-2026-12-26.md`
