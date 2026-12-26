@@ -1,5 +1,9 @@
 # NeuroCellGemma development pipeline
 
+## V Astra and V4 handoff, 2026-12-26
+
+Read [V Astra training](V_ASTRA.md), [the three-model evaluation](EVALUATION.md) and [the new data and weighting audit](ASTRA_RESEARCH.md) before planning another run. A separate agent owns V4. A second Modal app is expected. Confirm the workspace, app ID and output path before acting. V4 is a separate V3 warm start. Its default inference path must reconstruct the V3-merged base before loading the V4 adapter. Keep Astra's frozen splits, outputs and training budget separate.
+
 See [the current run guide](DEVELOPMENT.md) before following older setup instructions. See [the fine-tune plan](../docs/finetune-plan.md) for the budget-aware execution plan and [the dataset tiers](../docs/finetune-datasets.md) for the full dataset inventory.
 
 CellGemma is a model from Google DeepMind built on the Gemma 4 E4B architecture. It doesn't include perturbation fine-tuning data or pretrained 'ExpressionDecoders' for post-mitotic human brain neurons. While its Stage 1 pre-training corpus incorporates general brain and neural single-cell atlases (via CELLxGENE and the Human Cell Atlas), its Stage 2 perturbation fine-tuning relies almost exclusively on proliferating cancer cell lines and peripheral immune cells (e.g., K562, Jurkat, A549, MCF7, and PBMCs).

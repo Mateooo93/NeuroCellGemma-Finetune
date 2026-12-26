@@ -1,5 +1,9 @@
 # Agent instructions: fine-tuning CellGemma on brain cells
 
+## V Astra and V4 handoff, 2026-12-26
+
+Read [V Astra training](V_ASTRA.md), [the three-model evaluation](EVALUATION.md) and [the new data and weighting audit](ASTRA_RESEARCH.md) before planning another run. A separate agent owns V4. A second Modal app is expected. Confirm the workspace, app ID and output path before acting. V4 is a separate V3 warm start. Its default inference path must reconstruct the V3-merged base before loading the V4 adapter. Keep Astra's frozen splits, outputs and training budget separate.
+
 Rewritten 2026-12-09. Updated 2026-12-24 with super-agent breakthrough: panel coverage 14/33 → 29/33, new IGVF dataset (1,408 ASD genes), 5 converter scripts delivered, 2 critical bugs fixed in parent `neurocell/inputs.py`. Full report: `../docs/super-agent-report-2026-12-24.md`. This is the single reference for this repository: what the model expects, every dataset with its URL and size, what has already been measured, the training recipe, the evaluation, and the checks. Read it fully before changing anything.
 
 ## 1. What this project is
