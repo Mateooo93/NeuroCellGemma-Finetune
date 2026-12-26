@@ -55,7 +55,8 @@ def partitions(rows):
     # both train and perturbation/both splits. The prompt text is derived from
     # the perturbation name, so same perturbation = same prompt = leakage.
     train_perts = {r["perturbation"] for r in groups["train"]}
-    train_donors = {r["donor"] for r in groups["train"]}
+    # The perturbation-only split also denotes a seen donor.
+    train_donors = {r["donor"] for s in ("train", "perturbation") for r in groups[s]}
 
     for split_name in ("perturbation", "both"):
         for r in groups[split_name]:
@@ -69,7 +70,7 @@ def partitions(rows):
         for r in groups[split_name]:
             if r["donor"] in train_donors:
                 raise ValueError(
-                    f"Donor leakage: '{r['donor']}' in both train and {split_name}"
+                    f"Donor leakage: '{r['donor']}' in seen and held-out donor splits"
                 )
 
     # dose_transfer and replicate are informational splits — they share
@@ -121,6 +122,22 @@ def attach(model, rank):
                         "up_proj", "down_proj"]))
 
 
+def load_with_warm_start(model, init_from, rank):
+    """Load a previous LoRA adapter, merge into base, attach fresh adapter.
+
+    This allows changing LoRA rank between runs (e.g., V3 rank 16 → V4 rank 32).
+    The previous adapter's weights are merged into the base model, then a new
+    adapter with the specified rank is attached on top.
+    """
+    from peft import PeftModel
+    print(f"Warm start: loading adapter from {init_from}")
+    model = PeftModel.from_pretrained(model, str(init_from))
+    print("Merging previous adapter into base weights...")
+    model = model.merge_and_unload()
+    print(f"Attaching fresh LoRA adapter (rank={rank})...")
+    return attach(model, rank)
+
+
 def run(args, model=None):
     import torch
     from transformers import (AutoModelForCausalLM, Trainer, TrainingArguments,
@@ -155,9 +172,13 @@ def run(args, model=None):
         n_examples=len(train_rows),
         n_perturbations=n_perturbations,
         balanced=args.balance,
+        init_from=str(args.init_from) if args.init_from else None,
         gpu="test" if cpu_test else torch.cuda.get_device_name(),
     )
-    model = attach(model, args.rank)
+    if args.init_from:
+        model = load_with_warm_start(model, args.init_from, args.rank)
+    else:
+        model = attach(model, args.rank)
     args.out.mkdir(parents=True, exist_ok=True)
     metadata = args.out / "experiment.json"
     checkpoint = get_last_checkpoint(str(args.out))
@@ -228,4 +249,7 @@ if __name__ == "__main__":
                    help="Balance examples across perturbations (default: True)")
     p.add_argument("--no-balance", dest="balance", action="store_false")
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--init-from", type=Path, default=None,
+                   help="Warm start: merge adapter from this path into base, "
+                        "then attach fresh LoRA with --rank. Allows rank changes.")
     run(p.parse_args())

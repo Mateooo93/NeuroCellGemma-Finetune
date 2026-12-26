@@ -149,21 +149,27 @@ def train(
     learning_rate: float = 1e-4,
     rank: int = 16,
     resume: bool = True,
+    init_from: str = "",
 ) -> None:
-    """LoRA training on L4 (~$0.80/hr). Requires ``training/train_lora.py``."""
+    """LoRA training on L40S. Requires ``training/train_lora.py``."""
     script = Path("/root/prep/training/train_lora.py")
     if not script.exists():
         raise SystemExit(
             "training/train_lora.py is missing. Build the examples first and add the "
             "training script; see AGENTS.md sections 6-7."
         )
-    run_script(str(script), [
+    args = [
         "--examples", examples,
         "--out", out,
         "--epochs", str(epochs),
         "--learning-rate", str(learning_rate),
         "--rank", str(rank),
-    ] + (["--resume"] if resume else []))
+    ]
+    if resume:
+        args.append("--resume")
+    if init_from:
+        args.extend(["--init-from", init_from])
+    run_script(str(script), args)
     runs.commit()
 
 
