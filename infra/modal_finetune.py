@@ -319,3 +319,44 @@ def build_gene_map() -> None:
     """Download GENCODE GTF and build Ensembl ID -> gene symbol mapping."""
     run_script("/root/prep/build_gene_map.py", ["/data/meta/ensembl_to_symbol.tsv"])
     data.commit()
+
+
+@app.function(image=image, volumes={DATA_MOUNT: data}, timeout=60 * 30, memory=8192)
+def merge_v4(out: str = f"{DATA_MOUNT}/processed/examples_combined_v4.jsonl") -> None:
+    """Merge all per-dataset example files into combined_v4 training set."""
+    run_script("/root/prep/merge_v4.py", ["--out", out])
+    data.commit()
+
+
+@app.function(
+    image=image,
+    gpu="L40S",
+    memory=65536,
+    timeout=60 * 60 * 8,
+    volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
+)
+def train_v4(
+    out: str = f"{RUNS_MOUNT}/combined_v4",
+    epochs: float = 2.0,
+    rank: int = 32,
+    learning_rate: float = 1e-4,
+    init_from: str = f"{RUNS_MOUNT}/combined_v3_final/adapter",
+    skip_merge: bool = False,
+) -> None:
+    """One-command V4: merge datasets + warm-start training from V3.
+
+    Defaults: rank 32, 2 epochs, warm start from combined_v3_final.
+    """
+    examples = f"{DATA_MOUNT}/processed/examples_combined_v4.jsonl"
+    if not skip_merge:
+        run_script("/root/prep/merge_v4.py", ["--out", examples])
+        data.commit()
+    run_script("/root/prep/training/train_lora.py", [
+        "--examples", examples,
+        "--out", out,
+        "--epochs", str(epochs),
+        "--learning-rate", str(learning_rate),
+        "--rank", str(rank),
+        "--init-from", init_from,
+    ])
+    runs.commit()
