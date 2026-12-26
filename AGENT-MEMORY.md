@@ -84,3 +84,17 @@ Unified agent memory system created. All agents working on this project should r
 ---
 
 *New entries go BELOW this line. Do not edit above.*
+
+## 2026-12-26 16:15 — v4-agent
+**Kaggle baseline eval setup complete.**
+- Dataset created: `mateomanceron/cellgemma-pilot-data` (4 files, ~32 MB)
+- Kernel pushed: `mateomanceron/cellgemma-baseline-eval` (GPU enabled, status: QUEUED)
+- Script: `docs/kaggle_baseline_eval.py` (single-file, copy-paste ready)
+- **Next**: When kernel completes, download output and merge with Modal 3-way results
+
+## 2026-12-26 16:10 — v4-agent
+**3-way eval support added.**
+- `infra/modal_compare_v4.py` now accepts `--models` flag
+- Run fine-tuned-only eval: `--models v3,astra,v4` (skips base, which runs free on Kaggle)
+- Merge script: `prep/merge_eval_results.py` combines Kaggle + Modal results
+- **Next**: Launch 3-way eval when V4 training completes
