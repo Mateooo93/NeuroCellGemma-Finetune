@@ -276,7 +276,7 @@ def build_gse319096() -> None:
     image=image,
     gpu="L40S",
     memory=65536,
-    timeout=60 * 60 * 4,
+    timeout=60 * 60 * 8,
     volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
 )
 def evaluate(
