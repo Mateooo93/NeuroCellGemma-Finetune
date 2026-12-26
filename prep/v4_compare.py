@@ -17,12 +17,14 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-# Monkey-patch MODELS before importing astra_compare (which imports it from astra_eval)
+# Monkey-patch MODELS — can be overridden via set_models() before importing astra_compare
 import prep.astra_eval as _ae
-_ae.MODELS = ("base", "v3", "astra", "v4")
+
+_DEFAULT_MODELS = ("base", "v3", "astra", "v4")
+_ae.MODELS = _DEFAULT_MODELS
 
 import prep.astra_compare as _ac
-_ac.MODELS = ("base", "v3", "astra", "v4")
+_ac.MODELS = _DEFAULT_MODELS
 
 from prep.astra_compare import (
     MODEL, REV, V3, DATA, SEEDS, SPLITS, PILOT, IFNG, PILOT_HASHES,
@@ -37,6 +39,17 @@ MODELS = _ae.MODELS
 
 # V4 adapter path (relative to /runs)
 V4_PATH = "combined_v4/adapter"
+
+
+def set_models(models: tuple[str, ...]):
+    """Override which models to evaluate. Call BEFORE importing astra_compare.
+
+    Example: set_models(("v3", "astra", "v4"))  # 3-way, skip base
+    """
+    global MODELS
+    _ae.MODELS = models
+    _ac.MODELS = models
+    MODELS = models
 
 
 def weights_v4(runs: Path):
@@ -75,68 +88,71 @@ def weights_v4(runs: Path):
 
 
 def attach_all(base, paths):
-    """Attach all adapters. Returns (main_model, v4_model).
-    
-    main_model: clean base + v3 adapter + astra adapter (shared instance)
-    v4_model: base + v3 MERGED + v4 adapter (separate instance, warm-start)
+    """Attach adapters based on which models are in MODELS.
+
+    Returns (main_model, v4_model). Either can be None if not needed.
     """
     from peft import PeftModel
     import torch
-    
-    # Main model: clean base with v3 and astra as switchable adapters
-    main = PeftModel.from_pretrained(
-        base, str(paths["v3"]), adapter_name="v3", is_trainable=False
-    )
-    main.load_adapter(str(paths["astra"]), adapter_name="astra", is_trainable=False)
-    if set(main.peft_config) != {"v3", "astra"}:
-        raise ValueError("v3 and astra adapters are required on main model")
-    main.config.use_cache = True
-    main.eval()
-    
-    # V4 model: needs base + V3 MERGED first, then V4 adapter on top
-    # We need a fresh base model instance for this
-    from transformers import AutoModelForCausalLM
-    base_v4 = AutoModelForCausalLM.from_pretrained(
-        MODEL, revision=REV, local_files_only=True, use_kernels=False,
-        device_map={"": 0}, dtype=torch.bfloat16,
-    )
-    # Merge V3 into base
-    v4_model = PeftModel.from_pretrained(
-        base_v4, str(paths["v3"]), adapter_name="v3_merge", is_trainable=False
-    )
-    v4_model = v4_model.merge_and_unload()
-    # Now load V4 adapter on the merged model
-    v4_model = PeftModel.from_pretrained(
-        v4_model, str(paths["v4"]), adapter_name="v4", is_trainable=False
-    )
-    v4_model.config.use_cache = True
-    v4_model.eval()
-    
+
+    need_main = any(m in MODELS for m in ("base", "v3", "astra"))
+    need_v4 = "v4" in MODELS
+
+    main = None
+    v4_model = None
+
+    if need_main:
+        main = PeftModel.from_pretrained(
+            base, str(paths["v3"]), adapter_name="v3", is_trainable=False
+        )
+        if "astra" in MODELS:
+            main.load_adapter(str(paths["astra"]), adapter_name="astra", is_trainable=False)
+        main.config.use_cache = True
+        main.eval()
+
+    if need_v4:
+        from transformers import AutoModelForCausalLM
+        base_v4 = AutoModelForCausalLM.from_pretrained(
+            MODEL, revision=REV, local_files_only=True, use_kernels=False,
+            device_map={"": 0}, dtype=torch.bfloat16,
+        )
+        v4_model = PeftModel.from_pretrained(
+            base_v4, str(paths["v3"]), adapter_name="v3_merge", is_trainable=False
+        )
+        v4_model = v4_model.merge_and_unload()
+        v4_model = PeftModel.from_pretrained(
+            v4_model, str(paths["v4"]), adapter_name="v4", is_trainable=False
+        )
+        v4_model.config.use_cache = True
+        v4_model.eval()
+
     return main, v4_model
 
 
 def sample_all(main_model, v4_model, tok, batch, seed, vocab, deadline,
                max_tokens=DEFAULT_MAX_NEW_TOKENS):
-    """Sample from all four models. Handles two model instances."""
+    """Sample from models in MODELS. Handles two model instances."""
     import torch
-    
+
     outputs = {}
     try:
         for name in MODELS:
             if time.time() >= deadline:
                 raise TimeoutError("Evaluation time limit")
-            
+
             if name == "v4":
-                # V4 uses its own model instance (base+V3 merged + V4 adapter)
                 model = v4_model
                 model.set_adapter("v4")
                 ctx = nullcontext()
             else:
-                # base/v3/astra share the main model instance
                 model = main_model
-                model.set_adapter("v3" if name == "base" else name)
-                ctx = model.disable_adapter() if name == "base" else nullcontext()
-            
+                if name == "base":
+                    model.set_adapter("v3")
+                    ctx = model.disable_adapter()
+                else:
+                    model.set_adapter(name)
+                    ctx = nullcontext()
+
             model.eval()
             with ctx:
                 outputs[name] = _sample(
@@ -147,7 +163,6 @@ def sample_all(main_model, v4_model, tok, batch, seed, vocab, deadline,
     except torch.cuda.OutOfMemoryError:
         if len(batch) == 1:
             raise
-    # Redo ALL models with smaller batches
     torch.cuda.empty_cache()
     mid = len(batch) // 2
     halves = [

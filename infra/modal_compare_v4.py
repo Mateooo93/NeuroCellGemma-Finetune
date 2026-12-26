@@ -56,12 +56,15 @@ def inputs():
 @app.function(image=image, volumes=mounts, gpu="H100", cpu=(2,4), memory=(49152,65536),
               timeout=4*3600, startup_timeout=600, retries=0, max_containers=1,
               single_use_containers=True)
-def compare(deadline: float, expected: str):
+def compare(deadline: float, expected: str, model_list: tuple = ("base", "v3", "astra", "v4")):
     """Only invoked by the CPU coordinator after validation."""
     import torch
     from transformers import AutoModelForCausalLM
     from prep import v4_compare as vc
     from prep import astra_compare as ac
+
+    # Ensure models are set in this container too
+    vc.set_models(model_list)
 
     volume.reload()
     if time.time() >= deadline or (OUTPUT/"evaluation.json").exists():
@@ -94,10 +97,29 @@ def compare(deadline: float, expected: str):
 
 @app.function(image=image, volumes=mounts, cpu=(1,2), memory=(4096,12288),
               timeout=4*3600+900, max_containers=1, retries=0)
-def start(minutes: int = 0):
-    """An explicit time allowance is required for every paid GPU session."""
+def start(minutes: int = 0, models: str = "base,v3,astra,v4"):
+    """An explicit time allowance is required for every paid GPU session.
+
+    Args:
+        minutes: Time allowance (5-240)
+        models: Comma-separated list of models to eval.
+                Options: base,v3,astra,v4
+                Example: "v3,astra,v4" for 3-way (skip base, run base on Kaggle)
+    """
     from prep import v4_compare as vc
     from prep import astra_compare as ac
+
+    # Parse and validate models
+    model_list = tuple(m.strip() for m in models.split(","))
+    valid = {"base", "v3", "astra", "v4"}
+    if not all(m in valid for m in model_list):
+        raise ValueError(f"Invalid models. Choose from: {valid}")
+    if not model_list:
+        raise ValueError("At least one model required")
+
+    # Set models before any other imports trigger MODELS caching
+    vc.set_models(model_list)
+
     if not 5 <= minutes <= 240:
         raise ValueError("Choose --minutes from 5 through 240 for this session")
     volume.reload()
@@ -106,5 +128,5 @@ def start(minutes: int = 0):
         return
     _, identity, jobs, _, _ = inputs()
     ac.check_manifest(jobs, identity, OUTPUT)
-    print("Verified", ac.panel_info(jobs), flush=True)
-    compare.remote(time.time()+60*minutes-90, ac.fingerprint(identity))
+    print(f"Verified {ac.panel_info(jobs)} — models: {model_list}", flush=True)
+    compare.remote(time.time()+60*minutes-90, ac.fingerprint(identity), model_list)
