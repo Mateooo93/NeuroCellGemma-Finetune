@@ -137,7 +137,7 @@ def du() -> None:
 
 @app.function(
     image=image,
-    gpu="L40S",
+    gpu="H100",
     memory=65536,
     timeout=60 * 60 * 4,
     volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
@@ -151,7 +151,7 @@ def train(
     resume: bool = True,
     init_from: str = "",
 ) -> None:
-    """LoRA training on L40S. Requires ``training/train_lora.py``."""
+    """LoRA training on H100 (80 GB). Requires ``training/train_lora.py``."""
     script = Path("/root/prep/training/train_lora.py")
     if not script.exists():
         raise SystemExit(
@@ -280,7 +280,7 @@ def build_gse319096() -> None:
 
 @app.function(
     image=image,
-    gpu="L40S",
+    gpu="H100",
     memory=65536,
     timeout=60 * 60 * 8,
     volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
@@ -330,7 +330,7 @@ def merge_v4(out: str = f"{DATA_MOUNT}/processed/examples_combined_v4.jsonl") ->
 
 @app.function(
     image=image,
-    gpu="L40S",
+    gpu="H100",
     memory=65536,
     timeout=60 * 60 * 8,
     volumes={DATA_MOUNT: data, RUNS_MOUNT: runs, HF_MOUNT: hf_cache},
@@ -343,9 +343,10 @@ def train_v4(
     init_from: str = f"{RUNS_MOUNT}/combined_v3_final/adapter",
     skip_merge: bool = False,
 ) -> None:
-    """One-command V4: merge datasets + warm-start training from V3.
+    """One-command V4: merge datasets + warm-start training from V3 on H100.
 
     Defaults: rank 32, 2 epochs, warm start from combined_v3_final.
+    H100 (80 GB) is ~3x faster than L40S for bf16 training.
     """
     examples = f"{DATA_MOUNT}/processed/examples_combined_v4.jsonl"
     if not skip_merge:

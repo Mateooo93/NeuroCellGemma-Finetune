@@ -164,6 +164,7 @@ def run(args, model=None):
         model = AutoModelForCausalLM.from_pretrained(
             "google/cellgemma-e4b", dtype=torch.bfloat16)
 
+    init_from = getattr(args, "init_from", None)
     info = dict(
         sha256=hashlib.sha256(raw).hexdigest(),
         rank=args.rank, lr=args.learning_rate,
@@ -172,11 +173,11 @@ def run(args, model=None):
         n_examples=len(train_rows),
         n_perturbations=n_perturbations,
         balanced=args.balance,
-        init_from=str(args.init_from) if args.init_from else None,
+        init_from=str(init_from) if init_from else None,
         gpu="test" if cpu_test else torch.cuda.get_device_name(),
     )
-    if args.init_from:
-        model = load_with_warm_start(model, args.init_from, args.rank)
+    if init_from:
+        model = load_with_warm_start(model, init_from, args.rank)
     else:
         model = attach(model, args.rank)
     args.out.mkdir(parents=True, exist_ok=True)

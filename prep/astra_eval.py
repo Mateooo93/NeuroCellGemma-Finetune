@@ -98,7 +98,7 @@ def select(rows, tokenizer, kg, config=Path("/root/config/pilot_perturbations.cs
     return selected
 
 
-def _sample(model, tok, batch, seed, vocab, deadline):
+def _sample(model, tok, batch, seed, vocab, deadline, *, k=K, max_tokens=DEFAULT_MAX_NEW_TOKENS):
     import torch
     from transformers import StoppingCriteria, StoppingCriteriaList
 
@@ -117,13 +117,13 @@ def _sample(model, tok, batch, seed, vocab, deadline):
                 return keep_sampling
             texts = tok.batch_decode(input_ids[:, width:].tolist(), skip_special_tokens=True)
             # Omit the last word as it may still be under construction.
-            done = [len(top(" ".join(t.split()[:-1]), vocab, K)) >= K for t in texts]
+            done = [len(top(" ".join(t.split()[:-1]), vocab, k)) >= k for t in texts]
             return torch.tensor(done, device=input_ids.device)
 
     torch.manual_seed(seed)
     with torch.inference_mode():
         output = model.generate(
-            input_ids=inputs, attention_mask=mask, max_new_tokens=DEFAULT_MAX_NEW_TOKENS,
+            input_ids=inputs, attention_mask=mask, max_new_tokens=max_tokens,
             do_sample=True, temperature=0.7, use_cache=True, pad_token_id=tok.pad_token_id,
             eos_token_id=stop_token_ids(tok), stopping_criteria=StoppingCriteriaList([StopAtK()]),
         )
